@@ -214,8 +214,8 @@ export default function Dashboard(ctx) {
   const { characters, start, startShotWith, go, notify, info, setup, openShot, openProject } = ctx
   const [idea, setIdea] = useState('')
   const [from, setFrom] = useState('any')
-  // a Mac has no NVIDIA GPU for H3: until the cloud is on, say where shots render
-  const macLocal = info?.platform === 'darwin' && setup && !setup.remote
+  // a Mac renders H3 on MPS when its ComfyUI is up with a GPU; otherwise say where shots can render
+  const macLocal = info?.platform === 'darwin' && setup && !setup.remote && setup.items?.find((i) => i.id === 'gpu')?.status !== 'ok'
   const [items, setItems] = useState(null)
   const [edits, setEdits] = useState([])
   const [voices, setVoices] = useState([])
@@ -284,7 +284,7 @@ export default function Dashboard(ctx) {
       {newsOpen && ctx.news && <WhatsNew news={ctx.news} go={go} onClose={() => (setNewsOpen(false), ctx.dismissNews())} />}
       {macLocal && (
         <p className="notice">
-          On a Mac, shots render in the cloud: MiniMax H3 needs an NVIDIA graphics card. Set up your own RunPod or Modal account, or Comfy Cloud, and IV Studio sends the work there.{' '}
+          This Mac's ComfyUI isn't ready to render. Start it, or set up your own RunPod or Modal account, or Comfy Cloud, and IV Studio sends the work there.{' '}
           <button className="link-btn" onClick={() => go('cloud')}>
             Set up the cloud →
           </button>

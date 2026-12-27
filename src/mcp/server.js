@@ -143,6 +143,7 @@ studio.amdCrashGuard = () => readSettings(BASE).amdCrashGuard !== false
 studio.upscalerPick = () => upscalerPick(readSettings(BASE))
 // Setup → Not used (GitHub #53): check_setup marks those items notUsed and leaves them out of toFix
 studio.notUsed = () => readSettings(BASE).setupNotUsed || []
+studio.allowMps = () => !!readSettings(BASE).allowMps
 studio.previewSize = () => savedPreviewMp(readSettings(BASE))
 // a finish that names no enhancer uses the person's usual one (GitHub #77)
 studio.enhancerPrefs = () => {
@@ -1939,7 +1940,7 @@ tool('scan_hardware', "Check this PC, as the welcome wizard does: graphics card 
     } catch {}
   }
   const scan = await scanHardware({ installs, comfyFolder: modelsFolder || s.comfyFolder || (launchers[0] ? path.dirname(launchers[0].path) : '') })
-  return { scan, recommendations: recommend(scan) }
+  return { scan, recommendations: recommend(scan, { allowMps: !!readSettings(BASE).allowMps }) }
 })
 // A paid render goes ahead only with the person's OK for at least its price (agents pass it as confirm_cost).
 async function agreed(pricePromise, confirm) {

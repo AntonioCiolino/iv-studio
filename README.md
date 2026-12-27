@@ -44,7 +44,7 @@ own [ComfyUI](https://github.com/comfyanonymous/ComfyUI).
 - **Your agent can drive it.** 254 MCP tools, so Claude Code, Codex or Hermes can make, edit and fix things for
   you, in the app's own chat or from outside it.
 
-**Runs on** Windows 10 or 11 (signed installer), Linux and macOS 12 or newer (Macs render in the cloud). Best with an
+**Runs on** Windows 10 or 11 (signed installer), Linux and macOS 12 or newer (Macs render locally on Apple silicon, or in the cloud). Best with an
 NVIDIA card with 24 GB of VRAM; 16 GB works. See [What you need](#what-you-need), then
 [what's new in 1.3](#whats-new-in-13).
 
@@ -672,20 +672,18 @@ the AppImage, so it keeps working after updates.
 
 ### Mac
 
-A Mac has no NVIDIA graphics card, and MiniMax H3 needs one, so on a Mac IV Studio is the studio and the cloud is
-the GPU: shots, hunts, finishes and sequences render on your own [RunPod](#on-runpod) or [Modal](#on-modal)
-account, or on [Comfy Cloud](#on-comfy-cloud).
+MiniMax H3 is built for NVIDIA's CUDA, so by default a Mac is the studio and the cloud is the GPU: shots, hunts,
+finishes and sequences render on your own [RunPod](#on-runpod) or [Modal](#on-modal) account, or on
+[Comfy Cloud](#on-comfy-cloud).
 
-1. Download the `.dmg` for your Mac: [Apple Silicon (M1 and newer)](https://github.com/hollisorg/iv-studio/releases/latest/download/IV-Studio-mac-arm64.dmg)
-   or [Intel](https://github.com/hollisorg/iv-studio/releases/latest/download/IV-Studio-mac-x64.dmg). Open it and drag
-   IV Studio into Applications.
-2. The app isn't signed with an Apple Developer ID yet, so the first time macOS says it can't check it. Open
-   **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to IV Studio (once).
-3. Open the **Cloud** page (the Dashboard and the title bar point there) and set up RunPod, Modal or Comfy Cloud.
+**Trying it on the Mac (at your own risk).** On Apple silicon, H3 has rendered a short test shot through MPS,
+ComfyUI's Apple GPU backend. It isn't supported: it can fail, run slowly or run out of memory, and the H3 latent
+upscaler runs on the processor. To try it, turn on **Settings → Your PC → Use the Apple GPU (MPS)** with a ComfyUI
+running on the Mac. The Mac's RAM then counts as graphics memory, and training characters stays on NVIDIA or the cloud.
 
 What's different on a Mac:
 
-- **Renders:** in the cloud. Finals there use a 2× AI upscale (Real-ESRGAN) and RIFE frame interpolation in place
+- **Renders:** in the cloud, or on your Mac with the MPS switch on. Finals use a 2× AI upscale (Real-ESRGAN) and RIFE frame interpolation in place
   of DLSS 5, which is Windows-only.
 - **Pictures and music** need a ComfyUI with their models: Comfy Cloud, or a ComfyUI on your Mac (IV Studio
   finds and starts the ComfyUI Desktop app, `ComfyUI.app`, or a ComfyUI folder in your home folder). Note that

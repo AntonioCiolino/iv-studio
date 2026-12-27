@@ -187,6 +187,14 @@ function PcCard({ n, settings, setSettings, notify }) {
       notify(err.message)
     }
   }
+  const macShown = /Macintosh|Mac OS X/i.test(navigator.userAgent)
+  async function pickMps(on) {
+    try {
+      setSettings(await window.ivstudio.settings.set({ allowMps: on }))
+    } catch (err) {
+      notify(err.message)
+    }
+  }
   const amdShown = /Windows/i.test(navigator.userAgent) && (!hw?.gpu || /\b(amd|radeon)\b/i.test(hw.gpu) || settings.amdCrashGuard === false)
   const check = () => window.dispatchEvent(new CustomEvent('iv:welcome'))
   // the enhancer every finish uses when it names none: Create's finals, Film mode, agents (GitHub #77)
@@ -253,6 +261,16 @@ function PcCard({ n, settings, setSettings, notify }) {
           {settings.freeAfterRender !== false ? 'On' : 'Off'}
         </SetSwitch>
       </SetField>
+      {macShown && (
+        <SetField
+          label="Use the Apple GPU (MPS)"
+          hint="Warning: MiniMax H3 is built for NVIDIA's CUDA. On Apple silicon it has rendered a short test shot through MPS, but it is not supported: it can fail, run slowly or run out of memory, and some steps (the H3 latent upscaler) fall back to the processor. Off, this Mac sends shots to the cloud. On, IV Studio treats your Mac's memory as graphics memory and renders here. Needs a ComfyUI running on this Mac."
+        >
+          <SetSwitch checked={!!settings.allowMps} onChange={pickMps}>
+            {settings.allowMps ? 'On, at my own risk' : 'Off'}
+          </SetSwitch>
+        </SetField>
+      )}
       {amdShown && (
         <SetField
           label="AMD crash guard"

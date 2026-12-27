@@ -86,14 +86,24 @@ ok('a good card with 16 GB of RAM: video in the cloud anyway', () => {
   assert.equal(r.downloads.find((d) => d.id === 'core').recommended, false)
 })
 
-ok('a Mac: the cloud, with a plain reason', () => {
-  const r = recommend(machine({ vram: null, ram: 32, platform: 'darwin', vendor: 'apple', name: 'Apple M2 Pro' }))
-  assert.equal(r.tier.id, 'cloud')
-  assert.equal(r.tier.renderOn, 'cloud')
-  assert.match(r.verdicts.find((v) => v.id === 'gpu').say, /CUDA/)
-  assert.equal(r.need, '0.0 GB')
+ok('a Mac with Apple silicon: renders here on MPS, memory is the unified RAM', () => {
+  const r = recommend(machine({ vram: null, ram: 48, platform: 'darwin', vendor: 'apple', name: 'Apple M4 Pro' }), { allowMps: true })
+  assert.equal(r.tier.id, 'all')
+  assert.equal(r.tier.renderOn, 'local')
+  const g = r.verdicts.find((v) => v.id === 'gpu')
+  assert.equal(g.state, 'great')
+  assert.match(g.say, /MPS/)
+  assert.equal(r.training.localReady, false)
 })
-
+ok('a Mac with the MPS switch off: the cloud, and it says how to try MPS', () => {
+  const r = recommend(machine({ vram: null, ram: 48, platform: 'darwin', vendor: 'apple', name: 'Apple M4 Pro' }))
+  assert.equal(r.tier.renderOn, 'cloud')
+  assert.match(r.verdicts.find((v) => v.id === 'gpu').say, /Use the Apple GPU \(MPS\)/)
+})
+ok('a Mac with little memory: the cloud', () => {
+  const r = recommend(machine({ vram: null, ram: 8, platform: 'darwin', vendor: 'apple', name: 'Apple M1' }), { allowMps: true })
+  assert.equal(r.tier.renderOn, 'cloud')
+})
 ok('an AMD card: the cloud, and it says why', () => {
   const r = recommend(machine({ vram: null, ram: 64, vendor: 'amd', name: 'AMD Radeon RX 7900 XTX' }))
   assert.equal(r.tier.id, 'cloud')

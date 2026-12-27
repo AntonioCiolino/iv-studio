@@ -90,7 +90,10 @@ export function markNotUsed(result, ids) {
   return result
 }
 
-export async function checkSetup({ comfy, template, manifest, characters, chosen = {} }) {
+// MiniMax H3 is built for NVIDIA's CUDA. It has rendered on Apple silicon (MPS) in testing, but it is not supported,
+// so the person turns it on themselves (Settings → Your PC → Apple GPU).
+export const MPS_FIX = 'This is an Apple GPU (MPS). MiniMax H3 is built for NVIDIA and may fail or run slowly here. To try it anyway, turn on Settings → Your PC → Use the Apple GPU (MPS).'
+export async function checkSetup({ comfy, template, manifest, characters, chosen = {}, allowMps = false }) {
   const items = []
   let stats
   try {
@@ -101,16 +104,16 @@ export async function checkSetup({ comfy, template, manifest, characters, chosen
     return { ready: false, items }
   }
 
-  const gpu = stats.devices?.find((d) => d.type === 'cuda') || stats.devices?.[0]
+  const gpu = stats.devices?.find((d) => d.type === 'cuda' || d.type === 'mps') || stats.devices?.[0]
   const vramGb = gpu ? gpu.vram_total / 1024 ** 3 : 0
   // Comfy Cloud reports no devices: it runs each job on one of Comfy's own GPUs
   if (comfy.hosted) items.push({ id: 'gpu', label: 'GPU', status: 'ok', detail: `Comfy Cloud's GPUs${stats.system?.cloud_version ? ` · cloud ${stats.system.cloud_version}` : ''}` })
   else items.push({
     id: 'gpu',
     label: 'GPU',
-    status: !gpu || gpu.type !== 'cuda' ? 'missing' : vramGb < 15 ? 'warn' : 'ok',
+    status: !gpu || !['cuda', 'mps'].includes(gpu.type) || (gpu.type === 'mps' && !allowMps) ? 'missing' : vramGb < 15 ? 'warn' : 'ok',
     detail: gpu ? `${gpu.name.replace(/^cuda:\d+ /, '').replace(/ : \w+$/, '')} · ${vramGb.toFixed(0)} GB` : 'No GPU reported',
-    fix: vramGb && vramGb < 15 ? 'Under 16 GB of VRAM: keep previews at 0.4 MP and finals at or below 1.5 MP.' : undefined
+    fix: gpu?.type === 'mps' && !allowMps ? MPS_FIX : gpu?.type === 'cuda' && vramGb && vramGb < 15 ? 'Under 16 GB of VRAM: keep previews at 0.4 MP and finals at or below 1.5 MP.' : undefined
   })
 
   const info = await comfy.objectInfo()

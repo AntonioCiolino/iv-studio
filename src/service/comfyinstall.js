@@ -20,7 +20,7 @@ export const UNPACKED_BYTES = 5 * 1024 ** 3
 // The build for this PC from Check my PC's scan ({ gpus, os }), or why there's none.
 export function pickBuild(scan = {}) {
   const platform = scan.os?.platform || process.platform
-  if (platform !== 'win32') return { ok: false, reason: platform === 'darwin' ? 'On a Mac, install ComfyUI Desktop from comfy.org, or render in the cloud.' : 'On Linux, install ComfyUI from its GitHub page, then pick its folder.' }
+  if (platform !== 'win32') return { ok: false, reason: platform === 'darwin' ? 'On a Mac, install ComfyUI Desktop from comfy.org (it renders on Apple silicon), or render in the cloud.' : 'On Linux, install ComfyUI from its GitHub page, then pick its folder.' }
   const gpus = scan.gpus || []
   const nv = gpus.filter((g) => g.vendor === 'nvidia').sort((a, b) => (b.vram || 0) - (a.vram || 0))[0]
   if (!nv) {

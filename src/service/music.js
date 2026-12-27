@@ -152,7 +152,7 @@ export class Music {
     } catch (err) {
       return { error: err.message, ready: false, engines: MUSIC_ENGINES.map((e) => ({ ...e, ready: false, missing: [] })) }
     }
-    const gpu = stats?.devices?.find((d) => d.type === 'cuda')
+    const gpu = stats?.devices?.find((d) => d.type === 'cuda' || d.type === 'mps')
     const engines = MUSIC_ENGINES.map((e) => {
       const nodes = e.id === 'minimax' ? ['MiniMaxMusic3TextEncode', 'EmptyMiniMaxMusic3LatentAudio'] : ['TextEncodeAceStepAudio1.5', 'EmptyAceStep1.5LatentAudio']
       const files = {}

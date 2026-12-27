@@ -499,7 +499,7 @@ export class Studio {
   async checkSetup() {
     let result
     try {
-      result = await checkSetup({ comfy: this.comfy, template: this.template, manifest: this.manifest, characters: this.characters(), chosen: this.models })
+      result = await checkSetup({ comfy: this.comfy, template: this.template, manifest: this.manifest, characters: this.characters(), chosen: this.models, allowMps: !!this.allowMps?.() })
       this.comfy.fileMap = null
     } catch (err) {
       return { ready: false, items: [{ id: 'comfyui', label: 'ComfyUI', status: 'missing', detail: err.message }], remote: this.comfy.remote, hosted: this.comfy.hosted }

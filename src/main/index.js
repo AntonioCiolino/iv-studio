@@ -411,6 +411,8 @@ function makeStudio() {
   studio.upscalerPick = () => upscalerPick(readSettings(BASE))
   // Setup → Not used (GitHub #53)
   studio.notUsed = () => readSettings(BASE).setupNotUsed || []
+  // Settings → Your PC → Use the Apple GPU (MPS): the person's choice to try MiniMax H3 on a Mac
+  studio.allowMps = () => !!readSettings(BASE).allowMps
   // Settings → Your PC → First renders: the size every hunt uses when it names none of its own
   studio.previewSize = () => savedPreviewMp(readSettings(BASE))
   // a finish that names no enhancer uses the person's usual one (GitHub #77)
@@ -2786,7 +2788,7 @@ app.whenReady().then(() => {
       const fake = JSON.parse(fs.readFileSync(process.env.IV_STUDIO_FAKE_HARDWARE, 'utf8'))
       Object.assign(scan, fake, { installs: { ...scan.installs, ...(fake.installs || {}) } })
     }
-    return { scan, rec: recommend(scan), promptEngine: s.promptEngine, onboarded: s.onboarded }
+    return { scan, rec: recommend(scan, { allowMps: !!s.allowMps }), promptEngine: s.promptEngine, onboarded: s.onboarded }
   })
   // what the wizard chose: the shot defaults and the writer, and that it's been done (so it doesn't open again)
   // plainWords / aiLevel: the welcome's "how much do you know" question (Simple words, words.js)

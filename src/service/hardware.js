@@ -127,7 +127,15 @@ const gb = (b) => b / GB
 const fmt = (b) => (gb(b) >= 1000 ? `${(gb(b) / 1024).toFixed(1)} TB` : `${gb(b) >= 100 ? Math.round(gb(b)) : gb(b).toFixed(gb(b) < 10 ? 1 : 0)} GB`)
 
 // The tiers, by the best NVIDIA card's memory (H3 runs on CUDA)
-export function tierOf(scan) {
+export function tierOf(scan, { allowMps = false } = {}) {
+  // Apple silicon renders on MPS and its graphics memory is the Mac's unified memory. Capped below 'top': training stays on NVIDIA.
+  const apple = scan.os?.platform === 'darwin' && ((scan.gpus || []).some((g) => g.vendor === 'apple') || /apple/i.test(scan.cpu?.model || ''))
+  if (apple && scan.ram && allowMps) {
+    const gpu = (scan.gpus || []).find((g) => g.vendor === 'apple') || { vendor: 'apple', name: scan.cpu?.model || 'Apple silicon' }
+    const v = gb(scan.ram)
+    const id = v >= 22 ? 'all' : v >= 15 ? 'most' : v >= 10 ? 'some' : 'cloud'
+    return { id, gpu: { ...gpu, vram: scan.ram }, vram: v }
+  }
   const nv = (scan.gpus || []).filter((g) => g.vendor === 'nvidia' && g.vram).sort((a, b) => b.vram - a.vram)[0]
   const v = nv ? gb(nv.vram) : 0
   if (v >= 30) return { id: 'top', gpu: nv, vram: v }
@@ -142,14 +150,15 @@ const TIERS = {
   all: { title: 'This PC can do everything', summary: 'Render shots, pictures, music and voices here and finish at full size. Big jobs take a few minutes.', renderOn: 'local' },
   most: { title: 'This PC can make shots, a little smaller', summary: 'Shots, pictures, music and voices all run here. Keep finals at 1 to 1.5 MP; use the cloud for the biggest jobs.', renderOn: 'both' },
   some: { title: 'Pictures here, video in the cloud', summary: 'Pictures, music and voices run here. Video shots are slow on this card: make them in the cloud, or here on the Low memory speed preset.', renderOn: 'both' },
-  cloud: { title: 'Make video in the cloud', summary: 'This PC has no NVIDIA card with enough memory for video. Shots render on RunPod, Modal or Comfy Cloud; IV Studio still edits, plans and organises here.', renderOn: 'cloud' }
+  cloud: { title: 'Make video in the cloud', summary: 'This PC has no graphics card with enough memory for video. Shots render on RunPod, Modal or Comfy Cloud; IV Studio still edits, plans and organises here.', renderOn: 'cloud' }
 }
 
-export function recommend(scan) {
-  const t = tierOf(scan)
+export function recommend(scan, opts = {}) {
+  const t = tierOf(scan, opts)
   const tier = { id: t.id, ...TIERS[t.id] }
   const ram = gb(scan.ram || 0)
   const mac = scan.os?.platform === 'darwin'
+  const appleChip = mac && ((scan.gpus || []).some((g) => g.vendor === 'apple') || /apple/i.test(scan.cpu?.model || ''))
   const win = scan.os?.platform === 'win32'
   const ins = scan.installs || {}
   const verdicts = []
@@ -170,8 +179,17 @@ export function recommend(scan) {
       const major = Number(String(g.driver).split('.')[0])
       if (win && major && major < 560) tips.push({ state: 'warn', text: `Your NVIDIA driver is ${g.driver}. Update it (GeForce or NVIDIA App) before rendering: older drivers are slower and miss features DLSS 5 needs.` })
     }
+  } else if (g?.vendor === 'apple' && g.vram) {
+    const state = t.id === 'all' ? 'great' : t.id === 'most' ? 'good' : t.id === 'some' ? 'ok' : 'weak'
+    const say = {
+      great: 'Apple silicon renders through MPS, which ComfyUI supports like CUDA. Its memory is shared with the Mac, so there is plenty for shots at full size.',
+      good: 'Renders through MPS. Keep finals at 1 to 1.5 MP.',
+      ok: 'Renders through MPS, but shots are slow with this little shared memory. Use the Low memory speed preset.',
+      weak: 'Too little shared memory for video here. Shots render in the cloud.'
+    }[state]
+    verdicts.push({ id: 'gpu', label: 'Graphics', value: `${g.name} · ${fmt(g.vram)} shared`, state, say })
   } else if (mac) {
-    verdicts.push({ id: 'gpu', label: 'Graphics', value: g?.name || 'Apple graphics', state: 'weak', say: 'Macs have no CUDA, which MiniMax H3 needs. Shots render in the cloud.' })
+    verdicts.push({ id: 'gpu', label: 'Graphics', value: g?.name || 'Apple graphics', state: 'weak', say: appleChip ? 'MiniMax H3 is built for NVIDIA. It has rendered on Apple silicon (MPS) in testing but is not supported, so shots default to the cloud. To try it on this Mac, turn on Settings → Your PC → Use the Apple GPU (MPS).' : 'This Mac has no Apple silicon graphics to render with. Shots render in the cloud.' })
   } else {
     const name = g?.name || 'No NVIDIA card found'
     verdicts.push({ id: 'gpu', label: 'Graphics card', value: name, state: 'weak', say: g ? `${g.vendor === 'amd' ? 'AMD' : g.vendor === 'intel' ? 'Intel' : 'This'} card can't run MiniMax H3 (it needs NVIDIA's CUDA). Shots render in the cloud.` : 'MiniMax H3 needs an NVIDIA card. Shots render in the cloud.' })

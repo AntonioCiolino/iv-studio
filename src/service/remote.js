@@ -31,6 +31,13 @@ export function capabilities(objectInfo, systemStats) {
   return {
     // ComfyUI reports Python's os.name ('nt') on some versions and sys.platform ('win32') on others
     posix: !['nt', 'win32'].includes(systemStats?.system?.os),
+    // Apple silicon (PyTorch MPS): nodes whose device input is hard-coded to CUDA need another one (mpsDevices below)
+    mps: (systemStats?.devices || []).some((d) => d?.type === 'mps'),
+    deviceOptions: {
+      upscaler3d: comboOptions(objectInfo.MinimaxH3LatentUpscaler3D?.input?.required?.device),
+      upscaler2d: comboOptions(objectInfo.MinimaxH3LatentUpscalerNode2D?.input?.required?.device),
+      seedvr2: comboOptions(objectInfo.SeedVR2LoadDiTModel?.input?.required?.device)
+    },
     dlss: !!objectInfo.DLSS5_Enhance_Video,
     rife: !!objectInfo['RIFE VFI'],
     upscale2x: !!objectInfo.DLSS5_Enhance_Video || upscalers.includes(CLOUD_UPSCALER),
@@ -152,6 +159,18 @@ function resolve(g, v) {
 // upscaler (upscalerPick): with use '2d' and the 2D model on this ComfyUI, every LBH 3D upscale becomes LBH's 2D
 // node at the same size (its mode inputs kept), at the picked sharpness; it then stays the LBH node (ComfyUI's own
 // loader is the 3D one). With '3d', or without the 2D model, nothing changes.
+// On Apple silicon the graph's CUDA devices are swapped for what the node offers: the H3 latent upscalers list only
+// cuda, rocm and cpu (so cpu), and SeedVR2 lists mps.
+export function mpsDevices(g, opts = {}) {
+  for (const node of Object.values(g)) {
+    const inp = node.inputs
+    if (!inp || !('device' in inp) || typeof inp.device !== 'string' || !/^cuda/.test(inp.device)) continue
+    const pick = (list, ...want) => (list?.length ? want.find((w) => list.includes(w)) || list.find((o) => /mps/.test(o)) || (list.includes('cpu') ? 'cpu' : list[0]) : want[0])
+    if (node.class_type === 'MinimaxH3LatentUpscaler3D') inp.device = pick(opts.upscaler3d, 'mps', 'cpu')
+    else if (node.class_type === 'MinimaxH3LatentUpscalerNode2D') inp.device = pick(opts.upscaler2d, 'mps', 'cpu')
+    else if (/^SeedVR2Load/.test(node.class_type)) inp.device = pick(opts.seedvr2, 'mps')
+  }
+}
 export function adaptGraph(graph, caps, { upscaleSize = null, upscaler = null } = {}) {
   const g = structuredClone(graph)
   if (upscaler?.use === '2d' && caps.upscaler2d && caps.upscaler2dNode) {
@@ -175,6 +194,7 @@ export function adaptGraph(graph, caps, { upscaleSize = null, upscaler = null } 
     }
   }
   if (caps.posix) posixModelNames(g)
+  if (caps.mps) mpsDevices(g, caps.deviceOptions)
   if (!caps.dlss) {
     for (const [id, node] of Object.entries(g)) {
       if (node.class_type !== 'DLSS5_Enhance_Video') continue
