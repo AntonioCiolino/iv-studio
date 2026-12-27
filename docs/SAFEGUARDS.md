@@ -37,7 +37,7 @@ works through reports, the catalogs and downloads IV Studio controls, and the pl
 
 - **Character training** (`src/service/training.js`): pictures and clips can't be added until the person confirms they
   show an invented person or someone who agreed (`addStills`, `addClips` refuse without `consent`). Characters page
-  checkbox (`Characters.jsx`); MCP `update_character_training` / `add_training_files`.
+  checkbox (`Characters.jsx`); MCP `update_character_training` / `add_training_files` / `make_training_shots`.
 - **RefMod characters** (`src/service/refmods.js` `make`): refused without consent. Checkbox in `CharacterSources.jsx`;
   MCP `make_refmod_character` requires `consent`.
 - **Cloned voices** (`src/service/voices.js` `create`): a voice from a recording is refused without consent (own voice,
