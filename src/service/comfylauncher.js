@@ -24,6 +24,22 @@ export function isLocalUrl(url) {
   }
 }
 
+// Whether a URL points at this computer: localhost, or this computer's own name or network address (a ComfyUI set to
+// http://192.168.1.5:8188 or http://my-pc.local:8188 from the same PC). A ComfyUI on another PC on the network isn't.
+export function onThisMachine(url, { hostname = os.hostname(), interfaces = os.networkInterfaces() } = {}) {
+  if (isLocalUrl(url)) return true
+  let host
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  } catch {
+    return false
+  }
+  if (/^127\./.test(host)) return true
+  const name = String(hostname || '').toLowerCase().replace(/\.local$/, '')
+  if (name && (host === name || host === `${name}.local`)) return true
+  return Object.values(interfaces || {}).flat().some((i) => i?.address && i.address.toLowerCase() === host)
+}
+
 const list = (dir) => {
   try {
     return fs.readdirSync(dir, { withFileTypes: true })

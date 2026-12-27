@@ -29,7 +29,7 @@ import { cleanSequenceLoras, MAX_REF_PICTURES, QUIET_TAKE, renderOutGraph, retak
 import { checkSetup, comboOptions, fileBase, markNotUsed, modelFileMap, whyUnreached } from './setup.js'
 import { comfyPlace, hasGit, installPacks, missingPacks, packsNeedingRuntime, packsOutdated, packsUntracked } from './nodepacks.js'
 import { checkUpdates, copySnapshot, managerInfo, MANAGER_PACK, packFolders, readRecord, reenable, restart, undo, update, writeRecord } from './comfyupdate.js'
-import { comfyUp, isDesktopLauncher, isLocalUrl } from './comfylauncher.js'
+import { comfyUp, isDesktopLauncher, isLocalUrl, onThisMachine } from './comfylauncher.js'
 import { finalFrom, finalGraph, graphProblems, modelsIn, NODES as SEEDANCE_NODES, planSeedance, tiersIn, SEEDANCE, SEEDANCE_HF, seedanceHfModel, seedanceLabel, hfNotYet, seedanceCliParams, seedanceGraph, seedanceMentions, sizeOf, takesFrom, FINAL_FROM_DRAFT } from './seedance.js'
 import { checkSpend, infoFor, priceGraph } from './pricing.js'
 import { writeSeedance } from './seedwriter.js'
@@ -2444,7 +2444,10 @@ export class Studio {
   }
 
   // True while ComfyUI is rendering; the local writer then stays on the CPU so it can't take H3's VRAM.
+  // Whether ComfyUI is rendering on this computer's graphics card, so the local writer, voice typing and the like
+  // should stay on the processor. A ComfyUI in the cloud or on another PC on the network shares no GPU with this one.
   async gpuBusy() {
+    if (this.comfy.remote || !onThisMachine(this.comfy.url)) return false
     try {
       return (await this.comfy.queue()).queue_running.length > 0
     } catch {
