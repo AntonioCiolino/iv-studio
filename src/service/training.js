@@ -569,13 +569,15 @@ export class Trainings {
   }
   // Measures every picture in the set (size, sharpness, light, near copies): a second or so each, no AI. look: the
   // local writer also says which side the face is seen from and how much of the person shows. Each result is saved
-  // as it comes and kept until the file changes. Returns the training with its report, and what couldn't be looked at.
+  // as it comes and kept until the file changes. Returns the training with its report, what couldn't be looked at, and
+  // the pictures that couldn't be reached (away).
   async checkSet(id, { look = false, again = false } = {}) {
     if (this.checking) throw new Error('A set is being checked already.')
     if (look && this.captioning) throw new Error('Captions are being written. Look at the pictures when they’re done.')
     if (look && this.localRunning()) throw new Error('A training is running on this PC. Look at the pictures when it’s done, so the two don’t share the graphics card.')
     if (look && !this.captioner) throw new Error('Looking at the pictures needs the local writer, which isn’t available here.')
     const failed = []
+    const away = []
     let looked = 0
     this.checking = id
     try {
@@ -594,9 +596,17 @@ export class Trainings {
       const measure = async () => {
         while (k < todo.length) {
           const s = todo[k++]
+          let file
           try {
-            const file = await this.studio.localCopy(s.file, dir)
-            local.set(s.id, file)
+            file = await this.studio.localCopy(s.file, dir)
+          } catch {
+            // it couldn't be fetched (ComfyUI closed, a drive unplugged): that says nothing about the picture, so
+            // nothing is saved and the next check tries again
+            away.push(s.id)
+            continue
+          }
+          local.set(s.id, file)
+          try {
             if (!again && s.facts && !s.facts.error && s.facts.mtime === Math.round(fs.statSync(file).mtimeMs)) continue
             patch(s.id, s.file, { facts: await photoFacts({ ffmpeg: this.ffmpeg, ffprobe: this.ffprobe, file }) })
           } catch (err) {
@@ -625,7 +635,7 @@ export class Trainings {
       this.checking = null
     }
     const t = this.get(id)
-    return { ...t, report: setReport(t), check: { looked, failed } }
+    return { ...t, report: setReport(t), check: { looked, failed, away } }
   }
   // The picture models that can make the shots: the ones on this ComfyUI that work from reference pictures. Free ones
   // only: a paid model or a personal plan never runs from here.

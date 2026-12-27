@@ -139,6 +139,23 @@ check('a folder adds its pictures in order, and nothing else', t.stills.map((s) 
 check('adding it again adds nothing twice', tr.addStills(id, [dir, path.join(dir, '2.jpg')]).stills.length === 3)
 fs.mkdirSync(path.join(tmp, 'empty'))
 check('an empty folder says so', await throws(() => tr.addStills(id, [path.join(tmp, 'empty')]), /no pictures/))
+{
+  // a picture that lives on a closed ComfyUI: nothing is held against it, and it's measured once it can be reached
+  const real = studio.localCopy
+  const gone = path.join(dir, '10.jpg')
+  studio.localCopy = async (f) => (f.path === gone ? Promise.reject(new Error('fetch failed')) : real(f))
+  const v = await tr.checkSet(id)
+  const s = v.stills.find((x) => x.file.path === gone)
+  check('one that can’t be reached is said, not saved as unreadable', v.check.away.join() === s.id && !s.facts && !v.report.flags[s.id] && v.report.unchecked === 1)
+  studio.localCopy = real
+  const again = await tr.checkSet(id)
+  check('and is checked the next time', again.check.away.length === 0 && again.report.unchecked === 0 && !!again.stills.find((x) => x.id === s.id).facts.hash)
+  const t = tr.create({ name: 'Broken', who: 'a man' })
+  tr.save(t.id, { consent: true })
+  tr.addStills(t.id, [path.join(tmp, 'broken.png')])
+  const b = await tr.checkSet(t.id)
+  check('a file that really can’t be opened still says so', b.report.unchecked === 0 && b.report.flags[b.stills[0].id][0].id === 'unreadable')
+}
 let r = await tr.checkSet(id)
 check('checking measures each one and finds the copy', r.report.unchecked === 0 && r.report.copies.length === 1 && looks === 0, JSON.stringify(r.report.copies))
 r = await tr.checkSet(id, { look: true })
