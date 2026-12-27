@@ -10,6 +10,7 @@ import { speaks } from './softmouth.js'
 import path from 'node:path'
 import ffmpegStatic from 'ffmpeg-ffprobe-static'
 import { AMD_LOST_JOB } from './amdcrash.js'
+import { ownLoraFolder } from './civitai.js'
 import { Comfy, h3Kind, keepFiles } from './comfy.js'
 import { IvCloudComfy } from './ivcloud.js'
 import { probe } from './media.js'
@@ -2372,10 +2373,12 @@ export class Studio {
   }
   async loraRoot() {
     noOwnLorasOnIvCloud(this.comfy)
+    const own = ownLoraFolder(this.loraFolder?.())
+    if (own) return own
     const folders = (await fetch(`${this.comfy.url}/experiment/models`, { headers: this.comfy.headers() }).then((r) => r.json())).find((f) => f.name === 'loras')?.folders || []
     const real = folders.filter((f) => fs.existsSync(f))
     const root = real.find((f) => fs.existsSync(path.join(f, 'MiniMax H3'))) || real[0]
-    if (!root) throw new Error("Couldn't find this ComfyUI's loras folder (character downloads need a ComfyUI on this PC).")
+    if (!root) throw new Error("Couldn't find this ComfyUI's loras folder. For a ComfyUI on another PC, set Settings → ComfyUI → LoRA folder on this computer to a folder that PC loads too.")
     return root
   }
 

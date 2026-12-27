@@ -598,6 +598,13 @@ function ComfyCard({ n, settings, setSettings, notify, recheck, comfyUp, comfyBu
   async function choose() {
     if (await window.ivstudio.comfy.chooseLauncher()) setSettings(await window.ivstudio.settings.get())
   }
+  async function chooseLoraFolder() {
+    try {
+      if (await window.ivstudio.loras.chooseFolder()) setSettings(await window.ivstudio.settings.get())
+    } catch (err) {
+      notify(err.message)
+    }
+  }
   async function chooseFolder() {
     try {
       if (await window.ivstudio.comfy.chooseFolder()) setSettings(await window.ivstudio.settings.get())
@@ -677,6 +684,22 @@ function ComfyCard({ n, settings, setSettings, notify, recheck, comfyUp, comfyBu
           </SetField>
         </>
       )}
+      <SetField
+        label="LoRA folder on this computer"
+        hint="Where LoRAs you download from Civitai, ready-made characters and trained characters are saved. Leave it empty to use ComfyUI’s own loras folder. For a ComfyUI on another PC, pick a shared folder (a NAS share mounted here) that that ComfyUI also loads LoRAs from, through its extra_model_paths.yaml."
+      >
+        <div className="set-inline grow">
+          <SetPath path={settings.loraFolder} empty="ComfyUI’s own loras folder" />
+          <button className="btn btn-small" onClick={chooseLoraFolder}>
+            Choose folder…
+          </button>
+          {settings.loraFolder && (
+            <button className="btn btn-small" onClick={() => set({ loraFolder: '' })}>
+              Clear
+            </button>
+          )}
+        </div>
+      </SetField>
     </SetCard>
   )
 }

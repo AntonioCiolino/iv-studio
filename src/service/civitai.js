@@ -39,6 +39,11 @@ const FAMILY_BY_BASE = new Map(LORA_FAMILIES.flatMap((f) => f.bases.map((b) => [
 const ALL_BASES = LORA_FAMILIES.flatMap((f) => f.bases)
 export const familyById = (id) => LORA_FAMILIES.find((f) => f.id === id) || null
 // Which family a LoRA is for: what Civitai says about it, else its folder or file name.
+// The chosen LoRA folder, when it's set and this computer can see it (a network share may be disconnected).
+export function ownLoraFolder(dir) {
+  const d = String(dir || '').trim()
+  return d && fs.existsSync(d) && fs.statSync(d).isDirectory() ? d : null
+}
 export function familyOf({ name = '', civitai = null } = {}) {
   if (civitai?.baseModel) return FAMILY_BY_BASE.get(civitai.baseModel) || null
   return LORA_FAMILIES.find((f) => new RegExp(f.pattern, 'i').test(name))?.id || null
@@ -118,11 +123,14 @@ export function previewUrl(img, width = PREVIEW_WIDTH) {
 
 export class Civitai {
   // key(): the person's Civitai API key or null. mature(): whether "Show mature LoRAs" is on.
-  constructor({ dataDir, comfy, key = () => null, mature = () => false, onProgress }) {
+  constructor({ dataDir, comfy, key = () => null, mature = () => false, onProgress, loraFolder = () => '' }) {
     this.dir = path.join(dataDir, 'loras')
     this.comfy = comfy
     this.key = key
     this.mature = mature
+    // Settings → ComfyUI → LoRA folder on this computer: where downloads go, for a ComfyUI on another PC that loads the same
+    // folder (a shared NAS folder in its extra_model_paths.yaml). Empty: ComfyUI's own loras folder.
+    this.loraFolder = loraFolder
     this.onProgress = onProgress || (() => {})
     this.downloads = new Map() // versionId -> {status, received, total, error, name}
   }
@@ -224,6 +232,12 @@ export class Civitai {
     const folders = await this.comfy.req('/experiment/models')
     return folders.find((f) => f.name === 'loras')?.folders || []
   }
+  // The loras folders this computer can open: the chosen LoRA folder first, then ComfyUI's own ones that exist here.
+  async localLoraFolders() {
+    const own = ownLoraFolder(this.loraFolder())
+    const comfy = await this.loraFolders().catch((err) => (own ? [] : Promise.reject(err)))
+    return [...(own ? [own] : []), ...comfy.filter((d) => d !== own && fs.existsSync(d))]
+  }
   installedShas() {
     return new Set(Object.values(this.library().files).map((f) => f.sha256).filter(Boolean))
   }
@@ -232,7 +246,7 @@ export class Civitai {
   async yours() {
     const info = await this.comfy.objectInfo('LoraLoaderModelOnly')
     const names = comboOptions(info, 'LoraLoaderModelOnly', 'lora_name') || []
-    const folders = await this.loraFolders()
+    const folders = await this.localLoraFolders()
     const lib = this.library()
     const items = []
     for (const name of names) {
@@ -311,8 +325,8 @@ export class Civitai {
     const v = m.versions.find((x) => x.id === Number(versionId)) || m.versions[0]
     if (!v?.file) throw new Error('That version has no file to download.')
     if (this.downloads.get(v.id)?.status === 'downloading') throw new Error('That LoRA is already downloading.')
-    const [root] = await this.loraFolders()
-    if (!root) throw new Error('ComfyUI has no loras folder.')
+    const [root] = await this.localLoraFolders()
+    if (!root) throw new Error(this.loraFolder() ? `The LoRA folder ${this.loraFolder()} isn't there. Is the drive or network share connected? Settings → ComfyUI → LoRA folder on this computer.` : 'This computer can’t reach ComfyUI’s loras folder. If ComfyUI runs on another PC, set Settings → ComfyUI → LoRA folder on this computer to a folder that PC loads too.')
     // H3 LoRAs keep their old place (loras/Civitai/<model>/); other families get a folder of their own
     const fam = familyById(FAMILY_BY_BASE.get(v.baseModel))
     const rel = fam && fam.id !== 'h3' ? path.join('Civitai', fam.folder, slug(m.name), v.file.name) : path.join('Civitai', slug(m.name), v.file.name)

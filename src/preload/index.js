@@ -430,6 +430,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
     yours: call('loras:yours'),
     identify: call('loras:identify'),
     prefs: call('loras:prefs'),
+    chooseFolder: call('loras:chooseFolder'),
     onProgress: on('loras:progress'),
     recommended: call('loras:recommended'),
     recommendedDownload: call('loras:recommendedDownload'),

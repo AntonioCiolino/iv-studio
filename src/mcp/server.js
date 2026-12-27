@@ -144,6 +144,7 @@ studio.upscalerPick = () => upscalerPick(readSettings(BASE))
 // Setup → Not used (GitHub #53): check_setup marks those items notUsed and leaves them out of toFix
 studio.notUsed = () => readSettings(BASE).setupNotUsed || []
 studio.allowMps = () => !!readSettings(BASE).allowMps
+studio.loraFolder = () => readSettings(BASE).loraFolder || ''
 studio.previewSize = () => savedPreviewMp(readSettings(BASE))
 // a finish that names no enhancer uses the person's usual one (GitHub #77)
 studio.enhancerPrefs = () => {
@@ -2229,7 +2230,7 @@ tool('delete_rebuild', 'Delete a rebuild and its frames, takes and cut pieces (r
 // ---------- LoRAs: Civitai's H3 LoRAs and the ones on this PC ----------
 // Downloads use CIVITAI_API_KEY from this server's environment (the app keeps its own key encrypted).
 // Mature LoRAs only when the person has turned them on in the app (Settings > Civitai).
-const civitai = new Civitai({ dataDir: DATA, comfy: new Comfy(readSettings(BASE).comfyUrl), key: () => process.env.CIVITAI_API_KEY || null, mature: () => !!readSettings(BASE).civitaiMature })
+const civitai = new Civitai({ dataDir: DATA, comfy: new Comfy(readSettings(BASE).comfyUrl), key: () => process.env.CIVITAI_API_KEY || null, mature: () => !!readSettings(BASE).civitaiMature, loraFolder: () => readSettings(BASE).loraFolder || '' })
 const FAMILY_IDS = LORA_FAMILIES.map((f) => f.id)
 const FAMILY_HELP = LORA_FAMILIES.map((f) => `${f.id} (${f.label}: ${f.uses})`).join('; ')
 tool('search_loras', `Search Civitai for LoRAs for one of IV Studio's model families (styles, looks, motion, speed): ${FAMILY_HELP}; or all. Defaults to MiniMax H3. Returns cards: name, file size, downloads, trigger words, preview clip URLs and whether it's installed. tag: ${LORA_TAGS.filter(([t]) => t).map(([t]) => t).join(', ')}. Real-person LoRAs are never returned; mature ones only if the person turned them on in the app.`, {

@@ -413,6 +413,8 @@ function makeStudio() {
   studio.notUsed = () => readSettings(BASE).setupNotUsed || []
   // Settings → Your PC → Use the Apple GPU (MPS): the person's choice to try MiniMax H3 on a Mac
   studio.allowMps = () => !!readSettings(BASE).allowMps
+  // Settings → ComfyUI → LoRA folder on this computer (civitai.js ownLoraFolder): character and trained LoRAs go there too
+  studio.loraFolder = () => readSettings(BASE).loraFolder || ''
   // Settings → Your PC → First renders: the size every hunt uses when it names none of its own
   studio.previewSize = () => savedPreviewMp(readSettings(BASE))
   // a finish that names no enhancer uses the person's usual one (GitHub #77)
@@ -1279,7 +1281,7 @@ app.whenReady().then(() => {
   handle('images:saveMask', (dataUrl) => images.saveMask(dataUrl))
   handle('images:lastFrame', (opts) => images.lastFrame(opts))
   // ---------- LoRAs: Civitai's H3 LoRAs and the ones on this PC ----------
-  civitai = new Civitai({ dataDir: DATA, comfy: new Comfy(readSettings(BASE).comfyUrl), key: () => unseal(readSettings(BASE).civitaiKey), mature: () => !!readSettings(BASE).civitaiMature, onProgress: (u) => send('loras:progress', u) })
+  civitai = new Civitai({ dataDir: DATA, comfy: new Comfy(readSettings(BASE).comfyUrl), key: () => unseal(readSettings(BASE).civitaiKey), mature: () => !!readSettings(BASE).civitaiMature, loraFolder: () => readSettings(BASE).loraFolder || '', onProgress: (u) => send('loras:progress', u) })
   handle('loras:meta', () => ({ tags: LORA_TAGS, sorts: LORA_SORTS, families: LORA_FAMILIES, sites: CIVITAI_SITES, mature: !!readSettings(BASE).civitaiMature, hasKey: !!readSettings(BASE).civitaiKey }))
   handle('loras:search', (opts) => civitai.search(opts))
   handle('loras:model', (id) => civitai.model(id))
@@ -2940,6 +2942,12 @@ app.whenReady().then(() => {
     if (!isComfyFolder(dir)) throw new Error(process.platform === 'win32' ? 'That folder doesn’t look like ComfyUI. Pick the folder that holds ComfyUI (its main.py, or run_nvidia_gpu.bat and the ComfyUI folder), or ComfyUI.exe’s folder.' : 'That folder doesn’t look like ComfyUI. Pick the folder that holds its main.py.')
     writeSettings({ comfyFolder: dir, comfyLauncher: '' }, BASE)
     return dir
+  })
+  handle('loras:chooseFolder', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'LoRA folder on this computer', properties: ['openDirectory', 'createDirectory'] })
+    if (r.canceled || !r.filePaths[0]) return null
+    writeSettings({ loraFolder: r.filePaths[0] }, BASE)
+    return r.filePaths[0]
   })
   handle('comfy:hung', async () => {
     const h = await comfyHung().catch(() => null)
