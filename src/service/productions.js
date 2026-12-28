@@ -3026,6 +3026,21 @@ export class Productions {
     this.directors.set(id, t)
     this.view(id).catch(() => {})
   }
+  // At start-up: a breakdown saved as running when the app closed had its work in memory, so nothing carries it on.
+  // It reads as stopped, so the board isn't left on "Planning…" and the scene can be planned again. The app calls this
+  // (not the MCP server, which starts while the app's own breakdowns are running). Returns the films it stopped.
+  endStaleBreakdowns() {
+    const ended = []
+    for (const f of this.list()) {
+      if (this.running.has(f.id)) continue
+      try {
+        if (this.get(f.id).breakdown?.state !== 'running') continue
+        this.patch(f.id, (q) => (q.breakdown = { ...q.breakdown, state: 'error', error: 'Planning stopped when IV Studio closed. Plan the scene again.' }))
+        ended.push(f.id)
+      } catch {}
+    }
+    return ended
+  }
   // After a restart: films whose director was on carry on.
   resumeDirectors() {
     for (const f of this.list()) if (this.get(f.id).director?.on) this.watchDirector(f.id)
