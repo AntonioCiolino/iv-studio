@@ -74,7 +74,8 @@ import { comfyUp, findLaunchers, isLocalUrl, launcherFor, onThisMachine } from '
 import { MODEL_GROUPS, recommend, scanHardware } from '../service/hardware'
 import { comboOptions } from '../service/setup'
 import { harnessStatus } from '../service/harness'
-import { ollamaStatus } from '../service/prompter'
+import { localChat, localWriterModel, ollamaStatus } from '../service/prompter'
+import { SHOTS, inSet } from '../service/photoset'
 import { applyOps, clipEnd, clipLength, TRACK_ID, tracksOf, videoLayers } from '../service/timeline'
 import { TALKS, TRAIN_GPUS, Trainings } from '../service/training'
 import { Shinobi } from '../service/shinobi'
@@ -1413,7 +1414,7 @@ tool('shinobi_project', "A Shinobi project as IV Studio sees it: media with file
   return { ...p, brief: fs.existsSync(brief) ? fs.readFileSync(brief, 'utf8') : '' }
 })
 
-const trainings = new Trainings({ dataDir: DATA, resourcesDir: resourcesDir(), studio, ffmpeg: edits.ffmpeg, ffprobe: edits.ffprobe, shinobi })
+const trainings = new Trainings({ dataDir: DATA, resourcesDir: resourcesDir(), studio, ffmpeg: edits.ffmpeg, ffprobe: edits.ffprobe, shinobi, images: () => images, captioner: { writer: () => localWriterModel(readSettings(BASE).ollamaModel || undefined), chat: localChat } })
 // A training with each render's state; pictures and clips as file paths/URLs rather than the raw jobs.
 async function trainingView(id) {
   const t = await trainings.refresh(id)
@@ -1431,8 +1432,9 @@ async function trainingView(id) {
     consent: t.consent,
     face: t.face,
     faceCandidates: t.faceCandidates.map((c, i) => ({ index: i, seed: c.seed, ...out(c.jobId, 'image') })),
-    stills: t.stills.map((s) => ({ id: s.id, source: s.source, caption: s.caption, pick: s.pick, inSet: !!s.file, candidates: s.candidates.map((c, i) => ({ index: i, ...out(c.jobId, 'image') })) })),
+    stills: t.stills.map((s) => ({ id: s.id, source: s.source, caption: s.caption, pick: s.pick, inSet: inSet(s), ...(s.shot && { shot: s.shot }), ...(s.file?.path && { file: s.file.path }), ...(t.report.flags[s.id] && { flags: t.report.flags[s.id].map((f) => f.text) }), candidates: s.candidates.map((c, i) => ({ index: i, ...out(c.jobId, 'image') })) })),
     clips: t.clips.map((c) => ({ id: c.id, source: c.source, caption: c.caption, keep: c.keep, file: c.file?.path || null, ...(c.jobId && { render: out(c.jobId, 'preview') }) })),
+    set: { kept: t.report.kept, unchecked: t.report.unchecked, copies: t.report.copies, ...(t.report.gaps && { missing: t.report.gaps.map((g) => `${g.label}: ${g.have} of ${g.want}`), suggest: t.report.suggest, notLookedAt: t.report.unknown }) },
     voice: t.voice?.path || null,
     estimate: t.estimate,
     train: t.train,
@@ -1491,7 +1493,7 @@ tool('make_training_clips', 'Render talking clips (H3 reference-to-video from th
   lines: z.array(z.string()).max(TALKS.length).optional(),
   redo: z.array(z.string()).optional()
 }, ({ trainingId, lines, redo }) => (redo?.length ? trainings.remakeClips(trainingId, redo) : trainings.makeClips(trainingId, { talks: lines ? lines.map((line, k) => ({ ...TALKS[k], line })) : TALKS })).then(() => trainingView(trainingId)))
-tool('set_training_item', 'Edit a still or clip caption (trigger first, then clothes, place, action, framing, any line; never the face or voice), keep or drop a clip, or remove an uploaded item.', {
+tool('set_training_item', 'Edit a still or clip caption (trigger first, then clothes, place, action, framing, any line; never the face or voice), keep or leave out a clip or still, or remove an uploaded item.', {
   trainingId: z.string(),
   kind: z.enum(['still', 'clip']),
   itemId: z.string(),
@@ -1501,15 +1503,28 @@ tool('set_training_item', 'Edit a still or clip caption (trigger first, then clo
 }, ({ trainingId, kind, itemId, caption, keep, remove }) => {
   if (remove) trainings.removeItem(trainingId, kind, itemId)
   if (caption !== undefined) trainings.setCaption(trainingId, kind, itemId, caption)
-  if (keep !== undefined && kind === 'clip') trainings.keepClip(trainingId, itemId, keep)
+  if (keep !== undefined) (kind === 'clip' ? trainings.keepClip(trainingId, itemId, keep) : trainings.keepStill(trainingId, itemId, keep))
   return trainingView(trainingId)
 })
 tool('add_training_files', "Add the person's own pictures or clips (needs consent: true first). Long clips are cut into 5 s pieces on the H3 frame grid when the set is built.", {
   trainingId: z.string(),
   kind: z.enum(['still', 'clip']),
-  files: z.array(z.string()).min(1),
+  files: z.array(z.string()).min(1).describe('File paths; for stills a folder path adds every picture in it'),
   caption: z.string().default('').describe('Clothes, place, framing; never the face')
 }, ({ trainingId, kind, files, caption }) => trainingView((kind === 'still' ? trainings.addStills(trainingId, files, caption) : trainings.addClips(trainingId, files, caption)).id))
+tool('check_training_set', 'Check the pictures of a training set: near copies, blurry, small or dark ones (flags on each still), and for a character what the set never shows (set.missing) with the shots that would fill it (set.suggest). look: the local writer also looks at each picture to tell its view and framing (about 10 to 20 seconds each on this PC); without it those come from the captions. It only advises: leave pictures out with set_training_item keep false, after asking the person.', {
+  trainingId: z.string(),
+  look: z.boolean().default(false)
+}, async ({ trainingId, look }) => {
+  const r = await trainings.checkSet(trainingId, { look })
+  return { ...(await trainingView(trainingId)), check: r.check }
+})
+tool('make_training_shots', `Make the views a character set is missing from one photo of them, with a picture model on the person's own ComfyUI (free; two candidates a shot, then pick_still). Needs consent: true. Shots: ${SHOTS.map((s) => s.id).join(', ')}.`, {
+  trainingId: z.string(),
+  shots: z.array(z.string()).optional().describe('Leave out for the ones check_training_set suggests'),
+  from: z.string().optional().describe('The still id of the photo to start from; leave out for the face, or their first photo'),
+  model: z.string().optional().describe('flux3, flux2, qwen21, krea2 or h3image; leave out for the first that is ready')
+}, ({ trainingId, ...opts }) => trainings.makeShots(trainingId, opts).then(() => trainingView(trainingId)))
 tool('estimate_training', 'Steps, minutes and dollars of a training run (Modal, RunPod, this PC or another PC over SSH by options.where), before starting it, for the given recipe (options) or for Train more (more). Also returns each preset\'s minutes and dollars, the rank and about how many checkpoints it saves, and capped (true when the budget will stop it early).', {
   trainingId: z.string(),
   gpu: z.string().optional().describe('Modal: B200, H200, H100. RunPod: its GPU name (e.g. NVIDIA L40S). This PC: leave out'),

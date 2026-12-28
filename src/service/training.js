@@ -22,6 +22,9 @@ import { pipeline } from 'node:stream/promises'
 import { captionItems, captionStart, writeCaption } from './loracaptions.js'
 import { frameJpegs } from './describe.js'
 import { findFilesCommand, findFizgigCommand, launchCommand, logDecoder, parseFound, parseGpus, parsePoll, pollCommand, scp, shq, sshExec, sshText, stopCommand } from './sshtrain.js'
+import { LOOK_SCHEMA, LOOK_SYSTEM, designDone, inSet, setReport, shotOf, shotPrompt, tidyLook } from './photoset.js'
+import { photoFacts } from './photofacts.js'
+import { REFERENCE_FAMILIES } from './imagerefs.js'
 // LoRA training and its dataset and test renders: this PC or the person's own cloud (ivcloudgates.js)
 const noTrainingOnIvCloud = (studio) => notOnIvCloud(studio?.comfy, 'LoRA training', { where: 'this PC' })
 
@@ -95,6 +98,18 @@ export const TALKS = [
   { scene: 'at a desk in a home office, wearing a white shirt, chest-up, ceiling light', line: 'Can everyone hear me? No? Let me try that again.', sound: 'A soft room tone and a keyboard' },
   { scene: 'leaning on a kitchen counter in the evening, wearing a dark red sweatshirt, medium close-up', line: "Promise me you'll never tell anyone I said that.", sound: 'A fridge hums' }
 ]
+
+// The pictures in a folder (not its subfolders), in name order; a file is itself.
+const PICTURE = /\.(png|jpe?g|webp)$/i
+export const FOLDER_MAX = 200
+function picturesAt(p) {
+  if (!fs.existsSync(p)) throw new Error(`Nothing at ${p}.`)
+  if (!fs.statSync(p).isDirectory()) return [p]
+  const found = fs.readdirSync(p).filter((f) => PICTURE.test(f) && !f.startsWith('.')).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((f) => path.join(p, f))
+  if (!found.length) throw new Error('That folder has no pictures in it (PNG, JPG or WebP).')
+  if (found.length > FOLDER_MAX) throw new Error(`That folder has ${found.length} pictures. Pick up to ${FOLDER_MAX}: a set works best with 15 to 30 good ones.`)
+  return found
+}
 
 const readJson = (file, fallback) => {
   try {
@@ -325,10 +340,12 @@ export class Trainings {
   // shinobi (optional): Shinobi's engine, whose Python runs face likeness (rank).
   // captioner (optional): { writer: () => Promise<{ name, vision }>, chat, frames? }, the local writer that writes
   // captions (loracaptions.js). setLoraPrefs (optional): the LoRAs page's settings for one LoRA (Civitai.setPrefs).
-  constructor({ dataDir, resourcesDir, studio, ffmpeg, ffprobe, onLog, onChange, shinobi = null, voices = null, captioner = null, setLoraPrefs = null }) {
+  constructor({ dataDir, resourcesDir, studio, ffmpeg, ffprobe, onLog, onChange, shinobi = null, voices = null, captioner = null, setLoraPrefs = null, images = null }) {
     this.shinobi = shinobi
     this.captioner = captioner ? { frames: (file) => frameJpegs(ffmpeg, file), ...captioner } : null
     this.setLoraPrefs = setLoraPrefs
+    this.images = images // () => the Images service, which makes the photo set's missing shots
+    this.checking = null // the training whose pictures are being checked
     this.captioning = null // { id, total, done } while captions are written
     this.voices = voices
     this.dir = path.join(dataDir, 'trainings')
@@ -399,7 +416,7 @@ export class Trainings {
     if (t.train?.state === 'done') return 'pick'
     if (t.train) return 'train'
     if (t.kind === 'style') return 'design' // a style has no clips step: its pictures, then Train
-    if (t.stills.some((s) => s.pick != null || s.source === 'upload')) return 'clips'
+    if (designDone(t)) return 'clips'
     return 'design'
   }
 
@@ -423,7 +440,7 @@ export class Trainings {
       if (out) (c.file = { path: out.path, url: out.url, filename: out.filename }), (filled = true)
     }
     if (filled) this.write(t)
-    return { ...t, jobs: state, estimate: this.estimateFor(t) }
+    return { ...t, jobs: state, estimate: this.estimateFor(t), report: setReport(t) }
   }
 
   // ---------- 1 design: Z-Image Turbo stills ----------
@@ -493,6 +510,7 @@ export class Trainings {
   async designScenes(id, { scenes = SCENES } = {}) {
     const t = this.get(id)
     if (!t.face) throw new Error('Pick a face first.')
+    if (t.face.seed == null) throw new Error('This face came from a photo, so its scenes are made from the photo: use Make the missing shots.')
     const models = await this.stillModels()
     for (const [k, scene] of scenes.entries()) {
       const prompt = `${t.who}, ${t.faceText}, ${scene}, candid phone photo`
@@ -506,6 +524,7 @@ export class Trainings {
   async rerollStill(id, stillId) {
     const t = this.get(id)
     const s = t.stills.find((x) => x.id === stillId)
+    if (s?.source === 'made') return this.remakeShot(id, stillId)
     if (!s || s.source !== 'generated') throw new Error('That still is gone.')
     const models = await this.stillModels()
     const prompt = `${t.who}, ${t.faceText}, ${s.scene}, candid phone photo`
@@ -522,15 +541,178 @@ export class Trainings {
     const s = t.stills.find((x) => x.id === stillId)
     if (!s) throw new Error('That still is gone.')
     Object.assign(s, { pick, file: pick == null ? null : file })
+    // another picture: what was measured and seen was about the last one
+    delete s.facts
+    delete s.look
+    delete s.out
     return this.write(t)
   }
   // The user's own pictures of the character (an invented person, or someone who agreed).
   addStills(id, paths, caption = '') {
     const t = this.get(id)
     if (!t.consent) throw new Error(t.kind === 'style' ? 'Confirm the pictures are yours, or that you have the right to train on them.' : 'Confirm the pictures are of an invented person, or of someone who agreed to this.')
-    for (const p of paths) t.stills.push({ id: randomUUID().slice(0, 6), source: 'upload', scene: caption, caption: `${captionStart(t)}${caption ? `, ${caption}` : ''}`, candidates: [], pick: 0, file: { path: p } })
+    // a folder brings every picture in it; one that's in the set already isn't added twice
+    const have = new Set(t.stills.map((s) => s.source === 'upload' && s.file?.path && path.resolve(s.file.path).toLowerCase()))
+    const files = paths.flatMap(picturesAt).filter((p) => !have.has(path.resolve(p).toLowerCase()))
+    for (const p of files) t.stills.push({ id: randomUUID().slice(0, 6), source: 'upload', scene: caption, caption: `${captionStart(t)}${caption ? `, ${caption}` : ''}`, candidates: [], pick: 0, file: { path: p } })
     return this.write(t)
   }
+  // Leave one picture out of the set, or put it back; the file and its caption stay.
+  keepStill(id, stillId, keep) {
+    const t = this.get(id)
+    const s = t.stills.find((x) => x.id === stillId)
+    if (!s) throw new Error('That picture is gone.')
+    if (keep) delete s.out
+    else s.out = true
+    return this.write(t)
+  }
+
+  // ---------- the photo set maker (photoset.js) ----------
+  // The person's own photo as the face: likeness is scored against it, the talking clips use it, and the missing
+  // shots are made from it.
+  useAsFace(id, stillId) {
+    const t = this.get(id)
+    const s = t.stills.find((x) => x.id === stillId)
+    if (t.kind === 'style') throw new Error('A style has no face.')
+    if (!s?.file) throw new Error('Pick a picture that’s finished first.')
+    t.face = { file: s.file, stillId }
+    return this.write(t)
+  }
+  // Measures every picture in the set (size, sharpness, light, near copies): a second or so each, no AI. look: the
+  // local writer also says which side the face is seen from and how much of the person shows. Each result is saved
+  // as it comes and kept until the file changes. Returns the training with its report, and what couldn't be looked at.
+  async checkSet(id, { look = false, again = false } = {}) {
+    if (this.checking) throw new Error('A set is being checked already.')
+    if (look && this.captioning) throw new Error('Captions are being written. Look at the pictures when they’re done.')
+    if (look && this.localRunning()) throw new Error('A training is running on this PC. Look at the pictures when it’s done, so the two don’t share the graphics card.')
+    if (look && !this.captioner) throw new Error('Looking at the pictures needs the local writer, which isn’t available here.')
+    const failed = []
+    let looked = 0
+    this.checking = id
+    try {
+      const patch = (stillId, file, set) => {
+        const t = this.get(id)
+        const s = t.stills.find((x) => x.id === stillId)
+        // gone, or another candidate picked meanwhile: this result isn't about it
+        if (!s?.file || (s.file.path || s.file.filename) !== (file.path || file.filename)) return
+        Object.assign(s, set)
+        this.write(t)
+      }
+      const dir = path.join(this.folder(id), 'stills')
+      const todo = this.get(id).stills.filter(inSet)
+      const local = new Map()
+      let k = 0
+      const measure = async () => {
+        while (k < todo.length) {
+          const s = todo[k++]
+          try {
+            const file = await this.studio.localCopy(s.file, dir)
+            local.set(s.id, file)
+            if (!again && s.facts && !s.facts.error && s.facts.mtime === Math.round(fs.statSync(file).mtimeMs)) continue
+            patch(s.id, s.file, { facts: await photoFacts({ ffmpeg: this.ffmpeg, ffprobe: this.ffprobe, file }) })
+          } catch (err) {
+            patch(s.id, s.file, { facts: { error: err.message } })
+          }
+        }
+      }
+      await Promise.all([measure(), measure(), measure()])
+      if (look) {
+        const writer = await this.captioner.writer()
+        if (!writer?.vision) throw new Error(`${writer?.name || 'The local writer'} can't see pictures. Choose a model that can see in Settings → Prompt writer.`)
+        for (const s of todo) {
+          if ((s.look && !again) || !local.has(s.id)) continue
+          try {
+            const images = await this.captioner.frames(local.get(s.id))
+            if (!images?.length) throw new Error('The picture couldn’t be read.')
+            const answer = await this.captioner.chat({ model: writer.name, system: LOOK_SYSTEM, schema: LOOK_SCHEMA, temperature: 0, ctx: 8192, maxTokens: 120, timeoutMs: 180000, messages: [{ role: 'user', content: 'Sort this picture.', images }] })
+            patch(s.id, s.file, { look: tidyLook(answer) })
+            looked++
+          } catch (err) {
+            failed.push({ id: s.id, error: err.message })
+          }
+        }
+      }
+    } finally {
+      this.checking = null
+    }
+    const t = this.get(id)
+    return { ...t, report: setReport(t), check: { looked, failed } }
+  }
+  // The picture models that can make the shots: the ones on this ComfyUI that work from reference pictures. Free ones
+  // only: a paid model or a personal plan never runs from here.
+  async shotModels() {
+    const images = this.images?.()
+    if (!images) return { models: [], error: 'Picture models aren’t available here.' }
+    // a rented GPU bills by the second, and these are offered as free
+    if (this.studio.comfy?.remote) return { models: [], error: 'Shots are made on this PC’s ComfyUI, free. Turn off Render on cloud on the Cloud page to make them.' }
+    const st = await images.status()
+    if (st.comfyError) return { models: [], error: `ComfyUI isn’t answering, and the shots are made on it. ${st.comfyError}` }
+    const able = st.families.filter((f) => !f.engine && REFERENCE_FAMILIES[f.id] && f.canReference)
+    const on = able.filter((f) => f.reference && f.models.length)
+    return { models: on.map((f) => ({ id: f.id, label: f.label, model: f.models[0], note: f.note, licence: f.licence })), missing: able.filter((f) => !on.includes(f)).map((f) => f.label), error: on.length ? null : 'No picture model here can work from a photo yet. Set one up in Settings → Setup: Flux 3 Klein, Flux.2 Klein, Qwen Image 2.1 or Krea 2.' }
+  }
+  async renderShot(t, shot, { family, model, refs }) {
+    const ref = String(REFERENCE_FAMILIES[family].names).split(',')[0].trim()
+    const rec = await this.images().create({
+      mode: 'reference',
+      model,
+      prompt: shotPrompt({ who: t.who, shot, ref, refs: refs.length }),
+      refs,
+      cards: refs.map(() => ({ name: t.name, role: 'person', does: '' })),
+      aspect: '2:3',
+      megapixels: 1,
+      count: 1,
+      name: `${slug(t.name)}_${shot.id}`,
+      tag: 'training'
+    })
+    return { jobId: rec.jobId, setId: rec.id, seed: rec.seed }
+  }
+  // Makes shots of the person in their photo: two candidates each, to pick from like the design scenes. from: the
+  // photo (a still's id), else the one used as the face, else the first of their own. shots: SHOTS ids, else the ones
+  // the report suggests. model: a family id from shotModels(), else the first ready.
+  async makeShots(id, { shots = null, model = null, from = null } = {}) {
+    noTrainingOnIvCloud(this.studio)
+    let t = this.get(id)
+    if (t.kind === 'style') throw new Error('A style’s pictures are your own: there’s no person to make shots of.')
+    if (!t.consent) throw new Error('Confirm the pictures are of an invented person, or of someone who agreed to this.')
+    if (this.localRunning()) throw new Error('A training is running on this PC. Make the shots when it’s done, so the two don’t share the graphics card.')
+    const own = t.stills.filter((s) => s.source === 'upload' && inSet(s))
+    const start = from ? t.stills.find((s) => s.id === from && s.file) : null
+    if (from && !start) throw new Error('That photo is gone. Pick another to start from.')
+    const face = start?.file || t.face?.file || own[0]?.file
+    if (!face) throw new Error('Add a photo of them first.')
+    const list = [...new Set(shots?.length ? shots : setReport(t).suggest)].map((x) => shotOf(x) || x)
+    const unknown = list.find((x) => typeof x === 'string')
+    if (unknown) throw new Error(`No shot "${unknown}".`)
+    if (!list.length) throw new Error('Nothing is missing. Pick the shots you want.')
+    const ready = await this.shotModels()
+    if (ready.error) throw new Error(ready.error)
+    const fam = model ? ready.models.find((m) => m.id === model) : ready.models[0]
+    if (!fam) throw new Error(`"${model}" isn't ready. These are: ${ready.models.map((m) => m.id).join(', ')}.`)
+    const refs = [await this.studio.localCopy(face, path.join(this.folder(id), 'stills'))]
+    if (start) t = this.useAsFace(id, start.id)
+    for (const shot of list) {
+      const candidates = [await this.renderShot(t, shot, { family: fam.id, model: fam.model, refs }), await this.renderShot(t, shot, { family: fam.id, model: fam.model, refs })]
+      // read again and saved shot by shot: one that can't be queued leaves the ones before it in place
+      const now = this.get(id)
+      now.stills.push({ id: randomUUID().slice(0, 6), source: 'made', shot: shot.id, scene: shot.scene, caption: `${captionStart(now)}, ${shot.scene}`, family: fam.id, ref: refs[0], candidates, pick: null, file: null })
+      this.write(now)
+    }
+    return this.get(id)
+  }
+  // One more candidate for a made shot, from the same photo and model.
+  async remakeShot(id, stillId) {
+    noTrainingOnIvCloud(this.studio)
+    const s = this.get(id).stills.find((x) => x.id === stillId)
+    const ready = await this.shotModels()
+    const fam = ready.models.find((m) => m.id === s.family) || ready.models[0]
+    if (!fam) throw new Error(ready.error)
+    const c = await this.renderShot(this.get(id), shotOf(s.shot), { family: fam.id, model: fam.model, refs: [s.ref] })
+    const t = this.get(id)
+    t.stills.find((x) => x.id === stillId)?.candidates.push(c)
+    return this.write(t)
+  }
+
   setCaption(id, kind, itemId, text) {
     const t = this.get(id)
     const item = (kind === 'still' ? t.stills : t.clips).find((x) => x.id === itemId)
@@ -586,7 +768,7 @@ export class Trainings {
   }
 
   // ---------- 2 clips: talking H3 clips, or the user's own ----------
-  keptStills = (t) => t.stills.filter((s) => s.file && (s.pick != null || s.source === 'upload'))
+  keptStills = (t) => t.stills.filter(inSet)
   // The face references for clip k: the picked face close-up (or the first kept still) carries identity in
   // every clip; one kept still adds the person in other clothes and light. Rotating through scene stills alone
   // let a weak still make a weak clip (Theo, 2026-10-28: an office still at 0.29 likeness gave a clip at 0.12).
@@ -681,9 +863,13 @@ export class Trainings {
       const keep = t.stills.find((x) => x.id === s.id) || s
       keep.score = s.score
       keep.candidates = s.candidates
-      if (pick && s.source === 'generated') {
+      if (pick && s.source !== 'upload') {
         const best = s.candidates.reduce((b, c, k) => (c.score != null && (b == null || c.score > s.candidates[b].score) ? k : b), null)
-        if (best != null) Object.assign(keep, { pick: best, file: v.jobs[s.candidates[best].jobId].outputs.find((o) => o.kind === 'image') })
+        if (best != null && best !== keep.pick) {
+          Object.assign(keep, { pick: best, file: v.jobs[s.candidates[best].jobId].outputs.find((o) => o.kind === 'image') })
+          delete keep.facts
+          delete keep.look
+        }
       }
       return keep
     })

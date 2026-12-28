@@ -1551,6 +1551,8 @@ app.whenReady().then(() => {
     onLog: (line, id) => send('training:log', { id, line }),
     onChange: (id) => send('training:changed', { id }),
     voices,
+    // the photo set's missing shots, made by the picture models on their ComfyUI
+    images: () => images,
     // captions for the training pictures: the local writer only (Settings -> Prompt writer), never a paid one
     captioner: { writer: () => localWriterModel(readSettings(BASE).ollamaModel || undefined), chat: localChat },
     // a trained style LoRA's trigger word and strength, on the LoRAs page
@@ -1612,6 +1614,16 @@ app.whenReady().then(() => {
     const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'Videos', extensions: ['mp4', 'mov', 'webm', 'mkv', 'm4v'] }] })
     return r.canceled ? trainings.get(id) : trainings.addClips(id, r.filePaths, caption)
   })
+  handle('training:addFolder', async (id) => {
+    const r = await dialog.showOpenDialog(win, { title: 'A folder of their pictures', properties: ['openDirectory'] })
+    return r.canceled ? trainings.get(id) : trainings.addStills(id, r.filePaths)
+  })
+  // the photo set maker: check the set, leave a picture out, start from a photo, make the missing shots
+  handle('training:checkSet', (id, opts) => trainings.checkSet(id, opts))
+  handle('training:keepStill', (id, stillId, keep) => trainings.keepStill(id, stillId, keep))
+  handle('training:useAsFace', (id, stillId) => trainings.useAsFace(id, stillId))
+  handle('training:shotModels', () => trainings.shotModels())
+  handle('training:makeShots', (id, opts) => trainings.makeShots(id, opts))
   handle('training:setCaption', (id, kind, itemId, text) => trainings.setCaption(id, kind, itemId, text))
   handle('training:writeCaptions', (id, opts) => trainings.writeCaptions(id, opts))
   // which local writer would write captions, and whether it can see pictures (asked before writing them on its own)

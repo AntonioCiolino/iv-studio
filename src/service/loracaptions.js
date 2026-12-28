@@ -89,7 +89,7 @@ export function needsCaption(item, t) {
 // The pictures and clips a caption is written for: the kept stills and clips that have a file.
 export function captionItems(t, { itemIds = null, only = 'missing' } = {}) {
   const items = [
-    ...t.stills.filter((s) => s.file && (s.pick != null || s.source === 'upload')).map((s) => ({ kind: 'still', item: s })),
+    ...t.stills.filter((s) => s.file && !s.out && (s.pick != null || s.source === 'upload')).map((s) => ({ kind: 'still', item: s })),
     ...t.clips.filter((c) => c.file && c.keep !== false).map((c) => ({ kind: 'clip', item: c }))
   ]
   if (itemIds) return items.filter((x) => itemIds.includes(x.item.id))

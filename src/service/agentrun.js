@@ -17,7 +17,7 @@ export const AGENT_BLOCKED = new Set([
   'set_workflow_model',
   'delete_character', 'delete_edit', 'delete_image', 'delete_line', 'delete_music', 'delete_project', 'delete_rebuild', 'delete_sequence', 'delete_sizzle', 'delete_sound', 'delete_voice',
   'install_node_packs', 'install_ready_character', 'download_lora',
-  'add_training_files', 'create_character_training', 'make_training_clips', 'set_training_item', 'start_training', 'stop_training', 'update_character_training',
+  'add_training_files', 'create_character_training', 'make_training_clips', 'make_training_shots', 'set_training_item', 'start_training', 'stop_training', 'update_character_training',
   'cancel_generation', 'cancel_image', 'cancel_music', 'cancel_edit_export'
 ])
 
@@ -130,7 +130,7 @@ export function codexChatArgs({ mcp, model = '', effort = 'medium', speed = '', 
 // settings: IV Studio's settings now.
 const CHAT_INSTALLS = new Set(['install_node_packs', 'update_comfy', 'undo_comfy_update', 'install_ready_character', 'download_lora', 'setup_voices', 'shinobi_setup'])
 const CHAT_SETTINGS = new Set(['set_workflow_model', 'set_lora_family'])
-const CHAT_TRAINING = new Set(['start_training', 'create_character_training', 'make_training_clips'])
+const CHAT_TRAINING = new Set(['start_training', 'create_character_training', 'make_training_clips', 'make_training_shots'])
 // Tools that only look (no change, no spend): marked readOnlyHint so a person's own Codex runs them even with
 // approvals off (issue #44). check_film_continuity is left out: it saves its notes on the scene.
 export const READ_ONLY_TOOLS = /^(get|list|price|estimate|search|identify|read)_|^(check_setup|check_prompt|check_comfy_updates|comfy_balance|music_status|voice_status|sound_status|picture_tools_status|shinobi_status|shinobi_tools|turnaround_status|effects_list)$/

@@ -15,7 +15,9 @@ import { useRenderSettings } from '../useRenderPlace'
 import { refmodChip, renderPlace } from '../renderPlace'
 import { captionItems, needsCaption, whoProblem } from '../../../service/loracaptions'
 import MicButton from './MicButton'
-import { Group, InOut, RunsDot, StatusPill } from './PageKit'
+import { Group, InOut, RunsDot, StartChips, StatusPill } from './PageKit'
+import { Flags, KeepToggle, MissingShots, SetCheck } from './PhotoSet'
+import { designDone, inSet, shotOf } from '../../../service/photoset'
 import { showFor } from '../../../service/bible'
 
 const STEPS = [
@@ -716,7 +718,7 @@ function stepOf(t) {
   if (t.characterId || t.styleLora || t.train?.state === 'done') return 'pick'
   if (t.train) return 'train'
   if (t.kind === 'style') return 'design'
-  if (t.stills.some((s) => s.file)) return 'clips'
+  if (designDone(t)) return 'clips'
   return 'design'
 }
 
@@ -777,36 +779,101 @@ function Render({ j, kind = 'image', onClick, picked, score }) {
   )
 }
 
+// Two ways in: a face designed from words, or photos of them (the photo set maker, PhotoSet.jsx).
 function Design({ t, job, act, save, trainingId, notify }) {
-  const [faceText, setFaceText] = useState(t.faceText)
+  const photos = t.stills.filter((s) => s.source === 'upload')
+  const [way, setWay] = useState(photos.length && !t.faceCandidates.length ? 'photos' : 'design')
+  const part = { t, job, act, save, trainingId, notify }
+  return (
+    <>
+      <StartChips
+        label="Start from"
+        chips={[
+          ['design', 'A description'],
+          ['photos', 'Photos of them', photos.length || null]
+        ]}
+        value={way}
+        onChange={setWay}
+        className="ps-way"
+      />
+      {way === 'design' ? <DesignFace {...part} /> : <FromPhotos {...part} />}
+    </>
+  )
+}
+
+function WhoFields({ t, save, faceText = '' }) {
   const [who, setWho] = useState(t.who)
   const [trigger, setTrigger] = useState(t.trigger)
-  const [caption, setCaption] = useState('')
+  return (
+    <>
+      <div className="row">
+        <span className="row-label">Who</span>
+        <input value={who} aria-label="Who" onChange={(e) => setWho(e.target.value)} onBlur={() => who !== t.who && save({ who })} />
+      </div>
+      {t.kind !== 'style' && whoProblem(who, faceText) && (
+        <p className="small who-warn" role="alert">
+          {whoProblem(who, faceText)}
+          {t.stills.some((x) => x.caption) && ' Captions already written keep their old start: edit them after changing this.'}
+        </p>
+      )}
+      <div className="row">
+        <span className="row-label">Trigger word</span>
+        <input className="mono" value={trigger} aria-label="Trigger word" onChange={(e) => setTrigger(e.target.value)} onBlur={() => trigger !== t.trigger && save({ trigger })} />
+      </div>
+      <p className="small dim">Made up, so H3 has no idea what it means until it learns this face. Prompts write {'{char}'} for it.</p>
+    </>
+  )
+}
+
+// The rendered stills (design scenes, and shots made from a photo): their candidates, the caption, and more tries.
+function StillRows({ t, job, act, trainingId, notify, list }) {
   const T = window.ivstudio.training
+  return list.map((s) => (
+    <div key={s.id} className={`char-still ${s.out ? 'left-out' : ''}`}>
+      <div className="char-grid">
+        {s.candidates.map((c, k) => (
+          <Render key={c.jobId} j={job(c.jobId)} picked={s.pick === k} score={c.score} onClick={(file) => act('Picking', () => T.pickStill(trainingId, s.id, { pick: k, file }))} />
+        ))}
+      </div>
+      <div className="char-still-side">
+        {s.shot && <span className="mono label">{shotOf(s.shot)?.label}</span>}
+        <Flags t={t} id={s.id} />
+        <CaptionField t={t} kind="still" item={s} act={act} trainingId={trainingId} notify={notify} />
+        <div className="row-actions">
+          <button className="link-btn mono" onClick={() => act('Rendering', () => T.rerollStill(trainingId, s.id))}>
+            {s.source === 'made' ? 'One more try' : 'Two more'}
+          </button>
+          <button className="link-btn mono" onClick={() => act('Saving', () => T.pickStill(trainingId, s.id, { pick: null }))}>
+            Leave out
+          </button>
+          {s.source === 'made' && (
+            <button className="link-btn mono" onClick={() => act('Removing', () => T.removeItem(trainingId, 'still', s.id))}>
+              Remove
+            </button>
+          )}
+          <span className={`mono small ${inSet(s) ? 'cloud-ok' : 'dim'}`}>{inSet(s) ? '● In the set' : 'Not in the set'}</span>
+        </div>
+      </div>
+    </div>
+  ))
+}
+
+function DesignFace({ t, job, act, save, trainingId, notify }) {
+  const [faceText, setFaceText] = useState(t.faceText)
+  const T = window.ivstudio.training
+  const scenes = t.stills.filter((s) => s.source === 'generated')
+  // a face from their photo has its scenes made from that photo, not from a seed
+  const fromPhoto = t.face && t.face.seed == null
   return (
     <>
       <section className="block create-step">
         <StepHead n={1} title="The face" />
-        <div className="row">
-          <span className="row-label">Who</span>
-          <input value={who} onChange={(e) => setWho(e.target.value)} onBlur={() => who !== t.who && save({ who })} />
-        </div>
-        {t.kind !== 'style' && whoProblem(who, faceText) && (
-          <p className="small who-warn" role="alert">
-            {whoProblem(who, faceText)}
-            {t.stills.some((x) => x.caption) && ' Captions already written keep their old start: edit them after changing this.'}
-          </p>
-        )}
-        <div className="row">
-          <span className="row-label">Trigger word</span>
-          <input className="mono" value={trigger} onChange={(e) => setTrigger(e.target.value)} onBlur={() => trigger !== t.trigger && save({ trigger })} />
-        </div>
-        <p className="small dim">Made up, so H3 has no idea what it means until it learns this face. Prompts write {'{char}'} for it.</p>
+        <WhoFields t={t} save={save} faceText={faceText} />
         <span className="row-label">Face</span>
         <textarea rows={3} value={faceText} placeholder="e.g. oval face, light freckles across the nose, hazel eyes, straight dark brown shoulder-length hair with a side parting, thin eyebrows" onChange={(e) => setFaceText(e.target.value)} />
         <MicButton />
         <p className="small dim">Only the face and hair: age, face shape, eyes, skin, hair. It's used for the design stills only; captions never mention it, so the face binds to the trigger word.</p>
-        <button className="btn btn-primary" onClick={() => act('Making four faces', () => T.designFaces(trainingId, { faceText, who }))}>
+        <button className="btn btn-primary" onClick={() => act('Making four faces', () => T.designFaces(trainingId, { faceText }))}>
           {t.faceCandidates.length ? 'Make four more faces' : 'Make four faces'}
         </button>
         {t.faceCandidates.length > 0 && (
@@ -816,69 +883,73 @@ function Design({ t, job, act, save, trainingId, notify }) {
             ))}
           </div>
         )}
-        {t.face && <p className="small">Face picked. Every scene uses its seed and description, so they read as one person.</p>}
+        {t.face && <p className="small">{fromPhoto ? 'Their photo is the face now. Pick a designed face here to use that instead.' : 'Face picked. Every scene uses its seed and description, so they read as one person.'}</p>}
       </section>
 
       <section className="block create-step">
         <StepHead n={2} title="Scenes" />
         <p className="small dim">Eight stills in different places, clothes and light, so none of them welds to the trigger. Each scene has four candidates: pick the one that looks most like your face ("Two more" if none do), or leave the scene out. A weak still teaches the LoRA a blend.</p>
-        {t.stills.length > 0 && <Likeness t={t} act={act} trainingId={trainingId} pick />}
-        {t.stills.some((s) => s.file) && <CaptionBar t={t} act={act} trainingId={trainingId} notify={notify} />}
-        {t.face && !t.stills.some((s) => s.source === 'generated') && (
+        {scenes.length > 0 && <Likeness t={t} act={act} trainingId={trainingId} pick />}
+        {t.stills.some(inSet) && <CaptionBar t={t} act={act} trainingId={trainingId} notify={notify} />}
+        {t.face && !fromPhoto && !scenes.length && (
           <button className="btn btn-primary" onClick={() => act('Making the scenes', () => T.designScenes(trainingId))}>
             Make the scene stills
           </button>
         )}
-        {t.stills.map((s) => (
-          <div key={s.id} className="char-still">
-            <div className="char-grid">
-              {s.source === 'upload' ? (
-                <span className="char-img picked">
-                  <img src={src(s.file)} alt="" />
-                </span>
-              ) : (
-                s.candidates.map((c, k) => <Render key={c.jobId} j={job(c.jobId)} picked={s.pick === k} score={c.score} onClick={(file) => act('Picking', () => T.pickStill(trainingId, s.id, { pick: k, file }))} />)
-              )}
-            </div>
-            <div className="char-still-side">
-              <CaptionField t={t} kind="still" item={s} act={act} trainingId={trainingId} notify={notify} />
-              <div className="row-actions">
-                {s.source === 'generated' && (
-                  <>
-                    <button className="link-btn mono" onClick={() => act('Rendering', () => T.rerollStill(trainingId, s.id))}>
-                      Two more
-                    </button>
-                    <button className="link-btn mono" onClick={() => act('Saving', () => T.pickStill(trainingId, s.id, { pick: null }))}>
-                      Leave out
-                    </button>
-                  </>
-                )}
-                {s.source === 'upload' && (
-                  <button className="link-btn mono" onClick={() => act('Removing', () => T.removeItem(trainingId, 'still', s.id))}>
-                    Remove
-                  </button>
-                )}
-                <span className={`mono small ${s.file ? 'cloud-ok' : 'dim'}`}>{s.file ? '● In the set' : 'Not in the set'}</span>
-              </div>
-            </div>
-          </div>
-        ))}
+        <StillRows t={t} job={job} act={act} trainingId={trainingId} notify={notify} list={scenes} />
       </section>
+      <SetCheck t={t} n={3} act={act} trainingId={trainingId} notify={notify} />
+    </>
+  )
+}
 
+function FromPhotos({ t, job, act, save, trainingId, notify }) {
+  const T = window.ivstudio.training
+  const photos = t.stills.filter((s) => s.source === 'upload')
+  const made = t.stills.filter((s) => s.source === 'made')
+  const add = (how) => addThenCaption({ t, act, notify, trainingId, add: how, auto: true })
+  return (
+    <>
       <section className="block create-step">
-        <StepHead n={3} title="Or your own pictures" />
+        <StepHead n={1} title="Their photos" sub="One good photo is enough to start" />
+        <WhoFields t={t} save={save} />
         <label className="me-snap small">
           <input type="checkbox" checked={!!t.consent} onChange={(e) => save({ consent: e.target.checked })} /> These pictures and clips are of an invented person, or of someone who agreed to be trained
         </label>
-        <div className="row">
-          <span className="row-label">Caption</span>
-          <input value={caption} placeholder="what's in them: clothes, place, framing (never the face)" onChange={(e) => setCaption(e.target.value)} />
+        <div className="row-actions">
+          <button className="btn btn-primary" disabled={!t.consent} onClick={() => add(() => T.addStills(trainingId, ''))}>
+            + Add pictures
+          </button>
+          <button className="btn btn-small" disabled={!t.consent} onClick={() => add(() => T.addFolder(trainingId))}>
+            + Add a folder
+          </button>
         </div>
-        <button className="btn btn-small" disabled={!t.consent} onClick={() => addThenCaption({ t, act, notify, trainingId, add: () => T.addStills(trainingId, caption), auto: !caption.trim() })}>
-          + Add pictures
-        </button>
-        {t.consent && <p className="small dim">Leave the caption empty and IV Studio’s local writer writes one for each picture, if it can see pictures. Check them before you train.</p>}
+        {photos.length > 0 && <CaptionBar t={t} act={act} trainingId={trainingId} notify={notify} />}
+        <div className="char-clips">
+          {photos.map((s) => (
+            <div key={s.id} className={`char-clip ${s.out ? 'left-out' : ''}`}>
+              <img className="style-pic ps-pic" src={src(s.file)} alt="" />
+              <Flags t={t} id={s.id} />
+              <CaptionField t={t} kind="still" item={s} act={act} trainingId={trainingId} notify={notify} />
+              <div className="row-actions">
+                <KeepToggle s={s} act={act} trainingId={trainingId} />
+                <button className="link-btn mono" onClick={() => act('Removing', () => T.removeItem(trainingId, 'still', s.id))}>
+                  Remove
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
       </section>
+      <SetCheck t={t} n={2} act={act} trainingId={trainingId} notify={notify} />
+      <MissingShots t={t} n={3} act={act} trainingId={trainingId} src={src} />
+      {made.length > 0 && (
+        <section className="block create-step">
+          <StepHead n={4} title="Pick the best of each" sub="Click a picture to put it in the set" />
+          <Likeness t={t} act={act} trainingId={trainingId} pick />
+          <StillRows t={t} job={job} act={act} trainingId={trainingId} notify={notify} list={made} />
+        </section>
+      )}
     </>
   )
 }
@@ -950,7 +1021,7 @@ async function addThenCaption({ t, act, notify, trainingId, add, auto }) {
 function StylePictures({ t, act, save, trainingId, notify, next }) {
   const [trigger, setTrigger] = useState(t.trigger)
   const T = window.ivstudio.training
-  const items = t.stills.filter((s) => s.file).length + t.clips.filter((c) => c.keep && c.file).length
+  const items = t.stills.filter(inSet).length + t.clips.filter((c) => c.keep && c.file).length
   return (
     <>
       <section className="block create-step">
@@ -978,10 +1049,12 @@ function StylePictures({ t, act, save, trainingId, notify, next }) {
         {(t.stills.length > 0 || t.clips.length > 0) && <CaptionBar t={t} act={act} trainingId={trainingId} notify={notify} />}
         <div className="char-clips">
           {t.stills.map((s) => (
-            <div key={s.id} className="char-clip">
+            <div key={s.id} className={`char-clip ${s.out ? 'left-out' : ''}`}>
               <img className="style-pic" src={src(s.file)} alt="" />
+              <Flags t={t} id={s.id} />
               <CaptionField t={t} kind="still" item={s} act={act} trainingId={trainingId} notify={notify} />
               <div className="row-actions">
+                <KeepToggle s={s} act={act} trainingId={trainingId} />
                 <button className="link-btn mono" onClick={() => act('Removing', () => T.removeItem(trainingId, 'still', s.id))}>
                   Remove
                 </button>
@@ -1004,6 +1077,7 @@ function StylePictures({ t, act, save, trainingId, notify, next }) {
           ))}
         </div>
       </section>
+      <SetCheck t={t} n={3} act={act} trainingId={trainingId} notify={notify} />
       <button className="btn btn-primary" onClick={next}>
         Next: train
       </button>
@@ -1108,7 +1182,7 @@ function Clips({ t, job, act, save, trainingId, meta, notify, next }) {
   const [caption, setCaption] = useState('')
   const [editing, setEditing] = useState(false)
   const T = window.ivstudio.training
-  const kept = t.stills.filter((s) => s.file).length
+  const kept = t.stills.filter(inSet).length
   const voice = t.voice?.path ? { kind: 'audio', path: t.voice.path, source: t.voice.source, edit: t.voice.edit, info: t.voice.info } : null
   const [voices, setVoices] = useState([])
   useEffect(() => {
@@ -1320,7 +1394,7 @@ function Train({ t, act, meta, log, go, trainingId, next, pcCanTrain, notify }) 
   useEffect(() => {
     logEl.current?.scrollTo(0, logEl.current.scrollHeight)
   }, [log])
-  const kept = t.stills.filter((s) => s.file).length
+  const kept = t.stills.filter(inSet).length
   const clips = t.clips.filter((c) => c.keep && c.file).length
   // the smallest set: a face needs 4 stills and 8 items, a style 8 pictures or clips
   const tooFew = style ? kept + clips < 8 : kept < 4 || kept + clips < 8
@@ -1397,6 +1471,8 @@ function Train({ t, act, meta, log, go, trainingId, next, pcCanTrain, notify }) 
         <p className="small dim">{style ? '15 to 30 pictures in the one look, of different subjects and places, is a good start.' : 'Claire had 8 stills, 7 face crops and 14 clips; Tess 15, 15 and 48 voice clips. 6–10 stills and 8–14 clips is a good start.'}</p>
         {tooFew && <p className="small pink">{style ? 'Too few to learn a style yet: add at least 8 pictures or clips.' : 'Too few to learn a face yet: keep at least 4 stills and 8 items in all.'}</p>}
         {captionItems(t, { only: 'missing' }).length > 0 && <p className="small pink">{captionItems(t, { only: 'missing' }).length} in the set have no caption of their own yet. Write them in the {style ? 'Pictures' : 'Design and Clips'} step.</p>}
+        {t.report?.flagged > 0 && <p className="small pink">{t.report.flagged} worth another look (copies, blur or size). See Check the set in the {style ? 'Pictures' : 'Design'} step.</p>}
+        {t.report?.gaps?.length > 0 && !t.report.unknown && <p className="small dim">The set is short on: {t.report.gaps.map((g) => g.label.toLowerCase()).join(', ')}.</p>}
         <button className="link-btn mono" onClick={() => act('Building the dataset', () => T.openDataset(trainingId))}>
           Open the dataset folder (to train it yourself) ↗
         </button>
