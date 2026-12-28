@@ -108,7 +108,8 @@ await ok('a 15 s shot is said to be 15 s, against the 10 s example', () => {
 })
 await ok('every writer request carries the length', () => {
   const p = src('service/prompter.js')
-  assert.match(p, /let user = `Idea: \$\{withName\(idea, character\)\}\\n\\n\$\{lengthLine\(seconds\)\}`/)
+  // the shot's own rules (prompter.js systemParts) come first in the request since the writer's cache fix
+  assert.match(p, /let user = `(?:FOR THIS SHOT:\\n\$\{parts\.shot\}\\n\\n)?Idea: \$\{withName\(idea, character\)\}\\n\\n\$\{lengthLine\(seconds\)\}`/)
   assert.match(p, /each \$\{Math\.round\(seconds\)\} seconds long\./)
 })
 await ok("the agent's story tool writes for the sequence's own length", () => {

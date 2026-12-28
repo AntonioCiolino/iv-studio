@@ -48,7 +48,7 @@ import { MODEL_GROUPS, recommend, scanHardware } from '../service/hardware'
 import { ENHANCER_CHOICES, isSpeed, savedEnhancer, savedPreviewMp } from '../service/speed'
 import { cleanNotUsed, comboOptions } from '../service/setup'
 import { managerReq } from '../service/comfyupdate'
-import { comfyHome, comfyProcesses, comfyState, comfyUp, HUNG_AFTER_MS, HUNG_MESSAGE, hungComfy, waitExit, findComfyElsewhere, findLaunchers, isComfyFolder, isLocalUrl, launch as launchComfy, launcherFor, launchersIn, noteLaunch, recentLaunch, sameComfy, STOPPED_WAITING, stopComfy, waitDown, waitUp } from '../service/comfylauncher'
+import { comfyHome, comfyProcesses, comfyState, comfyUp, HUNG_AFTER_MS, HUNG_MESSAGE, hungComfy, waitExit, findComfyElsewhere, findLaunchers, isComfyFolder, isLocalUrl, launch as launchComfy, launcherFor, launchersIn, noteLaunch, onThisMachine, recentLaunch, sameComfy, STOPPED_WAITING, stopComfy, waitDown, waitUp } from '../service/comfylauncher'
 import { ComfyInstaller, checkFolder, latestAsset, pickBuild, suggestFolder } from '../service/comfyinstall'
 import { createHash, randomBytes } from 'node:crypto'
 import { Edits, FORMATS, LOUDNESS } from '../service/edits'
@@ -77,7 +77,7 @@ import ffmpegStatic from 'ffmpeg-ffprobe-static'
 import { ModelInstaller, hfLoginFrom, setSavedHfToken } from '../service/models'
 import { DEROPE_ID, DEROPE_LICENCE, DEROPE_MODEL_ID, deropeAccepted } from '../service/derope'
 import { UPSCALER_2D_ID, upscalerPick } from '../service/remote'
-import { bootLocalWriter, CONTEXT_IR_PRICE, localChat, localWriterModel, normalizeOllamaUrl, ollamaExe, ollamaIsLocal, ollamaLoaded, ollamaStatus, ollamaTools, pullModel, setOllamaSource, unloadOllama } from '../service/prompter'
+import { bootLocalWriter, CONTEXT_IR_PRICE, localChat, localWriterModel, normalizeOllamaUrl, ollamaExe, ollamaIsLocal, ollamaLoaded, ollamaStatus, ollamaTools, keepAliveFor, pullModel, setOllamaSource, setWriterKeepAlive, setWriterStyle, unloadOllama } from '../service/prompter'
 import { normalizeApiBase, normalizeUnloadUrl, openaiStatus, parseHeaders, releaseWriterServer, setLlmSource } from '../service/llm'
 import { chatModelsOf, checkOpenrouterKey, openrouterLlm, openrouterModels, OPENROUTER_KEYS_PAGE } from '../service/openrouter'
 import { Fal, FAL_KEYS_PAGE, normalizeFalKey } from '../service/fal'
@@ -216,6 +216,13 @@ const agentsStatus = () => {
 const BASE = LOCATION.missing ? LOCATION.defaultDir : LOCATION.dir
 // the writer's Ollama: Settings → Prompt writer → Ollama address (prompter.js)
 setOllamaSource(() => readSettings(BASE).ollamaUrl)
+// whether Ollama keeps the writer loaded between answers: Settings → Prompt writer → Keep the writer loaded
+setWriterKeepAlive(() => {
+  const s = readSettings(BASE)
+  return keepAliveFor(s.writerStayLoaded, s.target === 'local' && onThisMachine(s.comfyUrl))
+})
+// the shot prompts' style: Settings → Prompt writer → Prompt style (prompter.js systemParts)
+setWriterStyle(() => readSettings(BASE).writerStyle)
 const INCOGNITO = startIncognito(BASE, process.argv, { write: !LOCATION.missing })
 const DATA = INCOGNITO ? incognitoDir(BASE) : BASE
 let ivWorkspace

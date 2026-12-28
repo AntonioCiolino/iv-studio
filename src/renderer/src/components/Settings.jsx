@@ -1001,7 +1001,7 @@ function WriterCard({ n, settings, setSettings, notify }) {
             </SetField>
           ) : (
             status && (
-              <SetField label="Model" hint="It loads only while writing, then frees the GPU for rendering. Private and free.">
+              <SetField label="Model" hint="Private and free. Whether it stays loaded between prompts is the setting below.">
                 {models.length ? (
                   <select value={hasModel ? settings.ollamaModel : ''} onChange={(e) => save({ ollamaModel: e.target.value })}>
                     {!hasModel && <option value="">Choose a model</option>}
@@ -1034,7 +1034,22 @@ function WriterCard({ n, settings, setSettings, notify }) {
               </SetField>
             )
           )}
+          <SetField label="Keep the writer loaded" hint="Loading the model again for every prompt takes seconds each time. Keeping it loaded holds GPU memory, which only matters when ComfyUI renders on this PC. Auto keeps it while ComfyUI is on another PC or the cloud, and lets it go after each prompt when ComfyUI is here.">
+            <select value={settings.writerStayLoaded || 'auto'} onChange={(e) => save({ writerStayLoaded: e.target.value })}>
+              <option value="auto">Auto</option>
+              <option value="on">Always (30 minutes after the last prompt)</option>
+              <option value="off">Never (let it go after each prompt)</option>
+            </select>
+          </SetField>
         </>
+      )}
+      {engine !== 'contextir' && (
+        <SetField label="Prompt style" hint="Full follows MiniMax's H3 guide: rich prompts, but long to read, and a small local writer tends to add things you didn't ask for. Simple writes only what each shot asks for, in short plain sentences. It's faster and stays closer to your words.">
+          <select value={settings.writerStyle || 'full'} onChange={(e) => save({ writerStyle: e.target.value })}>
+            <option value="full">Full (MiniMax's guide)</option>
+            <option value="simple">Simple (only what you asked for)</option>
+          </select>
+        </SetField>
       )}
 
       {engine === 'openai' && <OpenAiWriter settings={settings} setSettings={setSettings} save={save} notify={notify} />}

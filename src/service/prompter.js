@@ -58,6 +58,42 @@ export function ollamaIsLocal(url = ollamaUrl()) {
     return false
   }
 }
+// How long Ollama keeps the writer's model after an answer (Settings → Prompt writer → Keep the writer loaded).
+// Reloading it for every prompt costs seconds each time; keeping it holds GPU memory, which only matters when
+// ComfyUI renders on this PC. mode: 'auto', 'on' or 'off'; comfyHere: ComfyUI renders on this PC.
+export const WRITER_KEEP = '30m'
+export function keepAliveFor(mode, comfyHere) {
+  if (mode === 'on') return WRITER_KEEP
+  if (mode === 'off') return 0
+  return comfyHere ? 0 : WRITER_KEEP
+}
+// Main and the MCP server point this at their settings; without it the writer lets its model go after each answer.
+let keepAliveSource = () => 0
+export const setWriterKeepAlive = (fn) => (keepAliveSource = fn)
+export function writerKeepAlive() {
+  try {
+    return keepAliveSource() ?? 0
+  } catch {
+    return 0
+  }
+}
+// One context size for every call to a kept model (GitHub: Ollama loads a model again when num_ctx changes, which
+// also empties its prompt cache, so a 4096 picture check between two shot prompts cost a reload and a full re-read
+// of the guide). Only while the model is kept (writerKeepAlive): one let go after each answer reloads anyway, and
+// keeps its small context for a small call. A call that asks for more still gets it.
+export const WRITER_CTX = 24576
+export const sharedCtx = (ctx) => (writerKeepAlive() ? Math.max(ctx || 0, WRITER_CTX) : ctx)
+// The prompt style (Settings → Prompt writer → Prompt style): 'full' (IV Studio's rules with MiniMax's guide) or
+// 'simple' (only what the idea asks for, without the guide). Main and the MCP server point this at their settings.
+let styleSource = () => 'full'
+export const setWriterStyle = (fn) => (styleSource = fn)
+export function writerSimple() {
+  try {
+    return styleSource() === 'simple'
+  } catch {
+    return false
+  }
+}
 // Ollama options that keep the writer off the GPU while ComfyUI renders on this PC.
 export const cpuOptions = (cpu) => (cpu && ollamaIsLocal() ? { num_gpu: 0 } : {})
 export const DEFAULT_LOCAL_MODEL = 'huihui_ai/qwen3-vl-abliterated:8b-instruct'
@@ -85,8 +121,8 @@ export async function localWriterModel(model, { needsEyes = null } = {}) {
 }
 
 // One structured answer from the local writer (Ollama, or the OpenAI-compatible server): system + messages in
-// ([{ role, content, images?: [base64 JPEG] }]), the parsed JSON of `schema`'s shape out. Ollama unloads the model
-// afterwards and, with cpu, keeps it off the GPU while ComfyUI renders; a server manages its own models.
+// ([{ role, content, images?: [base64 JPEG] }]), the parsed JSON of `schema`'s shape out. Ollama keeps or unloads the
+// model afterwards as Settings say (writerKeepAlive) and, with cpu, keeps it off the GPU while ComfyUI renders; a server manages its own models.
 // raw: return the reply text instead (writeLocal parses and retries itself).
 // signal: stops the answer early (the Library's describer stops when a render starts).
 export async function localChat({ model, system, messages, schema, temperature = 0.5, ctx = 16384, maxTokens = 6000, cpu = false, timeoutMs = 600000, raw = false, signal = null }) {
@@ -98,7 +134,7 @@ export async function localChat({ model, system, messages, schema, temperature =
     const r = await fetch(`${ollamaUrl()}/api/chat`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: model || DEFAULT_LOCAL_MODEL, stream: false, format: schema, keep_alive: 0, options: { temperature, num_ctx: ctx, num_predict: maxTokens, ...cpuOptions(cpu) }, messages: [{ role: 'system', content: system }, ...messages] }),
+      body: JSON.stringify({ model: model || DEFAULT_LOCAL_MODEL, stream: false, format: schema, keep_alive: writerKeepAlive(), options: { temperature, num_ctx: sharedCtx(ctx), num_predict: maxTokens, ...cpuOptions(cpu) }, messages: [{ role: 'system', content: system }, ...messages] }),
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs)
     })
     if (!r.ok) throw new Error(`Ollama: ${(await r.text()).slice(0, 300)}`)
@@ -310,7 +346,7 @@ const withName = (text, character) => (firstName(character) ? String(text).repla
 function guideText(guide, mode) {
   if (!guide) return ''
   return `MINIMAX'S OWN H3 PROMPT GUIDE
-MiniMax, who made H3, wrote the guide below. Follow it for the content and wording of every field: style, composition, shots and cuts, camera moves (type, amplitude, speed), speakers and their voices, dialogue, voiceover, on-screen text, sound and music. Where it and IV Studio's rules above differ, follow the guide, except that you still answer in IV Studio's JSON shape and keep the main-character rule.
+MiniMax, who made H3, wrote the guide below. Follow it for the content and wording of every field: style, composition, shots and cuts, camera moves (type, amplitude, speed), speakers and their voices, dialogue, voiceover, on-screen text, sound and music. Where it and IV Studio's rules (above, and the ones for this shot in the request) differ, follow the guide, except that you still answer in IV Studio's JSON shape and keep the main-character rule.
 IV Studio assembles the final prompt from your JSON, so don't write field names, the opening alignment line, [Shot N] labels or cut times yourself: "style" opens [Shot 1]${mode === 'reference' ? ' (in reference mode it is the one or two style sentences before [Shot 1])' : ''}, each shot's "description" is that shot's text, and "soundscape" and "music" are overall_soundscape and non_diegetic_music.
 
 ${guide.base}${mode === 'reference' && guide.ref ? `\n\n${guide.ref}` : ''}`
@@ -327,26 +363,43 @@ ${DIRECTING}`
 // A previs (previs.js) steers the camera and the blocking; its mannequins and boxes must never become the subjects.
 const PREVIS_RULE = (n) => `- <Video ${n}> is a grey previs: plain mannequins and boxes stand in for the people and the set. Use it ONLY for the camera's path, speed and framing, and where the people stand and walk. Never define a <Subject> from it and never mention mannequins, grey, boxes or its look anywhere: the people are the character and cast of the idea, the place is the idea's, and its greys say nothing about clothes, colours or light. Name it once in the description, as the idea words it, and in retention_analysis as "<Video ${n}> (camera movement and blocking): partially_preserved - ...".`
 
-export function systemPrompt({ mode = 'text', seconds = 5, character, sequence = false, media = [], guide = null, full = false, speech = false }) {
-  const parts = [RULES]
-  if (character) parts.push(CHARACTER_RULE(firstName(character)))
+// The writer's instructions in two parts, so a local writer's cache keeps the long part from shot to shot (GitHub:
+// Ollama read the whole guide again for every shot, because the shot's length and speaker came before it).
+// fixed: the same for every shot in a mode (IV Studio's rules, the mode's rules, the directing method, MiniMax's guide).
+// shot: what this shot changes (its main character, its references, speech, its length); it goes in the request.
+// simple: the plain style (Settings → Prompt writer → Prompt style): no guide or directing method, and a rule to write
+// only what the idea asks for.
+export const SIMPLE_RULE = `KEEP IT SIMPLE
+Write only what the idea asks for. Don't add people, props, actions, places, camera moves, lighting, weather or mood that the idea doesn't give. If the idea says one thing happens, one thing happens, and nothing else. Use short, plain sentences in every field, with the idea's own words where you can. "style" is one short sentence. "direction" is one or two short sentences. "soundscape" names only the sounds the action makes. "music" says there is none, unless the idea asks for music.`
+export function systemParts({ mode = 'text', seconds = 5, character, sequence = false, media = [], guide = null, full = false, speech = false, simple = false }) {
+  const fixed = [RULES]
+  const shot = []
+  if (character) shot.push(CHARACTER_RULE(firstName(character)))
   const lastFrame = mode === 'frames' && media.filter((m) => m.kind === 'picture').length >= 2
-  if (MODE_RULES[lastFrame ? 'framesLast' : mode]) parts.push(MODE_RULES[lastFrame ? 'framesLast' : mode])
+  if (MODE_RULES[lastFrame ? 'framesLast' : mode]) (lastFrame ? shot : fixed).push(MODE_RULES[lastFrame ? 'framesLast' : mode])
   if (mode === 'reference' && media.length) {
     const count = { picture: 0, video: 0, audio: 0 }
     const label = { picture: 'Picture', video: 'Video', audio: 'Audio' }
-    parts.push('Attached references, in order:\n' + media.map((m) => `<${label[m.kind]} ${++count[m.kind]}> (${isPrevis(m.file || m.path) ? 'video: a grey previs, for the camera move and blocking only' : `${m.kind}: ${path.basename(m.file || m.path || '')}`})`).join('\n'))
-    if (count.audio) parts.push(AUDIO_RULE)
+    shot.push('Attached references, in order:\n' + media.map((m) => `<${label[m.kind]} ${++count[m.kind]}> (${isPrevis(m.file || m.path) ? 'video: a grey previs, for the camera move and blocking only' : `${m.kind}: ${path.basename(m.file || m.path || '')}`})`).join('\n'))
+    if (count.audio) shot.push(AUDIO_RULE)
     const p = media.filter((m) => m.kind === 'video').findIndex((m) => isPrevis(m.file || m.path)) + 1
-    if (p) parts.push(PREVIS_RULE(p))
+    if (p) shot.push(PREVIS_RULE(p))
   }
-  if (sequence) parts.push(SEQUENCE_RULES)
-  else if (speech) parts.push(FILM_SPEECH_RULE)
-  parts.push(durationRule(seconds, sequence))
-  if (full) parts.push('', directingText())
-  const g = guideText(guide, mode)
-  if (g) parts.push('', g)
-  return parts.join('\n')
+  if (sequence) fixed.push(SEQUENCE_RULES)
+  else if (speech) shot.push(FILM_SPEECH_RULE)
+  shot.push(durationRule(seconds, sequence))
+  if (simple) fixed.push('', SIMPLE_RULE)
+  else {
+    if (full) fixed.push('', directingText())
+    const g = guideText(guide, mode)
+    if (g) fixed.push('', g)
+  }
+  return { fixed: fixed.join('\n'), shot: shot.join('\n') }
+}
+// The whole instructions as one text (the fixed part, then this shot's).
+export function systemPrompt(opts = {}) {
+  const { fixed, shot } = systemParts(opts)
+  return `${fixed}\n\nFOR THIS SHOT:\n${shot}`
 }
 
 // ---------- local (Ollama) ----------
@@ -582,8 +635,9 @@ export function referenceCards(media = []) {
 }
 
 // What any writer is given for one prompt: the system text, the idea, the reference pictures and the JSON shape.
-async function promptRequest({ idea, mode, seconds, character, sequence, previous, media, guide, look = true, full = false, speech = false }) {
-  let user = `Idea: ${withName(idea, character)}\n\n${lengthLine(seconds)}`
+async function promptRequest({ idea, mode, seconds, character, sequence, previous, media, guide, look = true, full = false, speech = false, simple = false }) {
+  const parts = systemParts({ mode, seconds, character, sequence, media, guide, full, speech, simple })
+  let user = `FOR THIS SHOT:\n${parts.shot}\n\nIdea: ${withName(idea, character)}\n\n${lengthLine(seconds)}`
   if (previous) user += `\n\nThe previous shot, which this one continues from:\n${withName(previous, character)}`
   const cards = mode === 'reference' ? referenceCards(media) : ''
   if (cards) user += `\n\n${cards}`
@@ -591,7 +645,7 @@ async function promptRequest({ idea, mode, seconds, character, sequence, previou
   const lastFrame = mode === 'frames' && media.filter((m) => m.kind === 'picture').length >= 2
   const audio = mode === 'reference' && media.some((m) => m.kind === 'audio')
   const refs = mode === 'reference' ? media.filter((m) => m.kind === 'picture' || m.kind === 'video').length : 0
-  return { system: systemPrompt({ mode, seconds, character, sequence, media, guide, full, speech }), user, shown, lastFrame, schema: outputSchema({ mode, sequence, lastFrame, audio, refs }) }
+  return { system: parts.fixed, user, shown, lastFrame, schema: outputSchema({ mode, sequence, lastFrame, audio, refs }) }
 }
 
 // The writer's draft through the prompt checker (lint.js). What the checker can mend itself is mended; anything else
@@ -714,16 +768,17 @@ export async function writeLocal({ idea, mode = 'text', seconds = 5, character, 
   const name = info.name
   // On the CPU (ComfyUI is rendering) the full-reference part of the guide makes a prompt take over five minutes,
   // so it's left out there; IV Studio's reference rules and layout still apply.
-  const full = await loadGuide()
+  const simple = writerSimple()
+  const full = simple ? null : await loadGuide()
   const guide = full && cpu ? { base: full.base } : full
-  const req = await promptRequest({ idea, mode, seconds, character, sequence, previous, media, guide, look: info.vision, speech })
+  const req = await promptRequest({ idea, mode, seconds, character, sequence, previous, media, guide, look: info.vision, speech, simple })
   const message = { role: 'user', content: req.user }
   if (req.shown.length) {
     message.images = req.shown.map((s) => s.data)
     message.content += `\n\n${lookRule(mode)}\n${req.shown.map((s, i) => `Image ${i + 1}: ${s.label}`).join('\n')}`
   }
   const chat = async (messages, tries = 2) => {
-    const content = await localChat({ model: name, system: req.system, messages, schema: req.schema, temperature: 0.6, ctx: guide ? (guide.ref ? 24576 : 16384) : 8192, maxTokens: 6000, cpu, raw: true })
+    const content = await localChat({ model: name, system: req.system, messages, schema: req.schema, temperature: simple ? 0.4 : 0.6, ctx: guide ? (guide.ref ? 24576 : 16384) : 8192, maxTokens: simple ? 2500 : 6000, cpu, raw: true })
     try {
       return parseJson(content)
     } catch (err) {
@@ -740,7 +795,8 @@ export async function writeLocal({ idea, mode = 'text', seconds = 5, character, 
 // The same prompt from the person's Claude Code or Codex (harness.js), with the whole guide: it runs off this PC's GPU.
 // Claude Code reads the pictures from the run's folder; Codex gets them attached, in order.
 export async function writeHarness({ engine, model, idea, mode = 'text', seconds = 5, character, sequence = false, previous, media = [], speech = false }) {
-  const req = await promptRequest({ idea, mode, seconds, character, sequence, previous, media, guide: await loadGuide(), full: true, speech })
+  const simple = writerSimple()
+  const req = await promptRequest({ idea, mode, seconds, character, sequence, previous, media, guide: simple ? null : await loadGuide(), full: !simple, speech, simple })
   const images = req.shown.map((s, i) => ({ ...s, name: `reference-${i + 1}.jpg` }))
   let user = req.user
   if (images.length)

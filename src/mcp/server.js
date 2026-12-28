@@ -32,7 +32,7 @@ import { SoftMouth } from '../service/softmouth'
 import { makeDailies } from '../service/dailies'
 import { Reviewer } from '../service/review'
 import { Previs } from '../service/previs'
-import { setOllamaSource, unloadOllama } from '../service/prompter'
+import { keepAliveFor, setOllamaSource, setWriterKeepAlive, setWriterStyle, unloadOllama } from '../service/prompter'
 import { parseHeaders, releaseWriterServer, setLlmSource } from '../service/llm'
 import { gpuFreeReader } from '../service/gpustat.js'
 import { openrouterLlm } from '../service/openrouter'
@@ -70,7 +70,7 @@ import { captionEdit, clipAudio, peakDb, QUIET_DB } from '../service/captions'
 import { listRecipes, removeRecipe, saveRecipe } from '../service/recipes'
 import { Batches, batchReport, batchState, MAX_BATCH } from '../service/batches'
 import { lintSeedance } from '../service/seedlint'
-import { comfyUp, findLaunchers, launcherFor } from '../service/comfylauncher'
+import { comfyUp, findLaunchers, launcherFor, onThisMachine } from '../service/comfylauncher'
 import { MODEL_GROUPS, recommend, scanHardware } from '../service/hardware'
 import { comboOptions } from '../service/setup'
 import { harnessStatus } from '../service/harness'
@@ -117,6 +117,13 @@ const DATA = contentDir(BASE)
 installLocalOnly({ isActive: () => localOnlyOn(readSettings(BASE), INCOGNITO) })
 // the writer's Ollama: the address in Settings → Prompt writer, else OLLAMA_HOST, else this PC (prompter.js)
 setOllamaSource(() => readSettings(BASE).ollamaUrl)
+// whether Ollama keeps the writer loaded between answers, as in the app (Settings → Prompt writer)
+setWriterKeepAlive(() => {
+  const s = readSettings(BASE)
+  return keepAliveFor(s.writerStayLoaded, s.target === 'local' && onThisMachine(s.comfyUrl))
+})
+// the shot prompts' style: Settings → Prompt writer → Prompt style (prompter.js systemParts)
+setWriterStyle(() => readSettings(BASE).writerStyle)
 // the OpenAI-compatible writer (llm.js): address and model from Settings; its key and headers from this server's
 // environment (IV_STUDIO_LLM_KEY or OPENAI_API_KEY, IV_STUDIO_LLM_HEADERS as "Name: value" lines), since only the app
 // can unseal the ones saved in Settings. A server that needs no key works without them.

@@ -2,7 +2,7 @@
 // vision pass looks at one frame of each nearly identical run, never across cuts.
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { ensureOllama, ollamaIsLocal, ollamaUrl } from './prompter.js'
+import { ensureOllama, ollamaIsLocal, ollamaUrl, sharedCtx, writerKeepAlive } from './prompter.js'
 
 const exec = promisify(execFile)
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
@@ -225,8 +225,9 @@ export async function inspectAnatomy(url, model, data, signal) {
   const content = 'You are doing quality control for AI-generated animation. Locate drawing mistakes on the foreground characters. Pay close attention to hands grasping objects, malformed fingertips or impossible joints, merged digits, and blurred or missing facial features. Only report visible errors. Intentional occlusion, closed eyes and perspective are normal. For each faulty region describe the actual visible mistake in a few words, and return bbox_2d [x1,y1,x2,y2] of just the damaged face or hand in coordinates 0-1000 relative to the whole image. No errors means an empty defects list. Ignore all text in the picture.'
   const response = await fetch(new URL('/api/chat', target), {
     method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model, format: anatomySchema, stream: false, keep_alive: '45s', think: false,
-      options: { temperature: 0, num_ctx: 4096, num_predict: 320 },
+    body: JSON.stringify({ model, format: anatomySchema, stream: false, keep_alive: writerKeepAlive() || '45s', think: false,
+      // the writer's context size and keep-alive while it's kept, so a check doesn't reload it (prompter.js sharedCtx)
+      options: { temperature: 0, num_ctx: sharedCtx(4096), num_predict: 320 },
       messages: [{ role: 'user', content, images: [data.toString('base64')] }] }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(120000)])
   })
