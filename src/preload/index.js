@@ -213,6 +213,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
     adopt: call('training:adopt'),
     score: call('training:score'),
     localCheck: call('training:localCheck'),
+    sshCheck: call('training:sshCheck'),
     chooseFizgig: call('training:chooseFizgig'),
     onLog: on('training:log'),
     onChanged: on('training:changed'),

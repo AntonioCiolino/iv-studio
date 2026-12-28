@@ -21,6 +21,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { captionItems, captionStart, writeCaption } from './loracaptions.js'
 import { frameJpegs } from './describe.js'
+import { findFilesCommand, findFizgigCommand, launchCommand, logDecoder, parseFound, parseGpus, parsePoll, pollCommand, scp, shq, sshExec, sshText, stopCommand } from './sshtrain.js'
 // LoRA training and its dataset and test renders: this PC or the person's own cloud (ivcloudgates.js)
 const noTrainingOnIvCloud = (studio) => notOnIvCloud(studio?.comfy, 'LoRA training', { where: 'this PC' })
 
@@ -157,7 +158,7 @@ export function trainOptions(o = {}) {
   const kind = o.kind === 'style' || o.preset === 'style' ? 'style' : 'character'
   return {
     kind,
-    where: pickOf(o.where, ['modal', 'runpod', 'local'], 'modal'),
+    where: pickOf(o.where, ['modal', 'runpod', 'local', 'ssh'], 'modal'),
     preset: kind === 'style' ? 'style' : pickOf(o.preset, CHARACTER_PRESETS, d.preset),
     learn: pickOf(o.learn, ['look', 'look_voice'], d.learn),
     detail: pickOf(o.detail, ['normal', 'fine'], d.detail),
@@ -203,8 +204,11 @@ export const RUNPOD_TRAIN_GPUS = [
 // This PC: free. Measured on an RTX 4090 (24 GB, 64 GB RAM) with Theo's set, 2026-11-07: Fizgig's auto plan
 // (a 4-bit base, 40 blocks streamed) 3.17 s a step, peak 9.5 GB; the int8 base (40 blocks streamed) 6.73 s, peak 13.8 GB.
 export const LOCAL_TRAIN = { id: 'local', label: 'This PC', perHour: 0, secPerStep: 3.2, secPerStepInt8: 6.7, note: 'Free. Your graphics card is busy while it trains.' }
-export const TRAIN_WHERE = ['modal', 'runpod', 'local']
-export const trainGpus = (where) => (where === 'runpod' ? RUNPOD_TRAIN_GPUS : where === 'local' ? [LOCAL_TRAIN] : TRAIN_GPUS)
+// Another PC of the person's own, over SSH (sshtrain.js). secPerStep is an estimate: the 4090's measured figure, slowed for
+// a 16 GB card of this class. No run has measured it yet.
+export const SSH_TRAIN = { id: 'ssh', label: 'Another PC (SSH)', perHour: 0, secPerStep: 10, secPerStepInt8: 14, note: 'Free. The other PC’s graphics card is busy while it trains. The time is an estimate: it hasn’t been measured on that card.' }
+export const TRAIN_WHERE = ['modal', 'runpod', 'local', 'ssh']
+export const trainGpus = (where) => (where === 'runpod' ? RUNPOD_TRAIN_GPUS : where === 'local' ? [LOCAL_TRAIN] : where === 'ssh' ? [SSH_TRAIN] : TRAIN_GPUS)
 
 // The five files Fizgig trains H3 with (the same files ComfyUI renders with).
 export const MODEL_FILES = {
@@ -332,6 +336,8 @@ export class Trainings {
     this.active = null // the training whose Modal output is streaming
     this.runs = new Map() // training id -> running modal process promise
     this.localRuns = new Map() // training id -> the timer following a run on this PC
+    this.sshRuns = new Map() // training id -> the timer following a run on another PC over SSH
+    this.sshTools = { text: sshText, exec: sshExec, scp } // stand-ins in tests
     this.onLog = onLog
     this.cloud = new Cloud({ dataDir, resourcesDir, onLog: (line) => this.line(line, onLog) })
     // this PC's LoRA folders, for renders on the person's own cloud GPU (#109): main sets it to its ComfyUI's (when
@@ -535,7 +541,7 @@ export class Trainings {
   async writeCaptions(id, { itemIds = null, only = 'missing' } = {}) {
     if (!this.captioner) throw new Error('Captions need the local writer, which isn’t available here.')
     if (this.captioning) throw new Error('Captions are being written already. One set at a time.')
-    if (this.localRunning()) throw new Error('A training is running on this PC. Write captions when it’s done, so the two don’t share the graphics card.')
+    if ([...this.localRuns.values()].some(Boolean)) throw new Error('A training is running on this PC. Write captions when it’s done, so the two don’t share the graphics card.')
     const todo = captionItems(this.get(id), { itemIds, only })
     if (!todo.length) return { ...this.get(id), captions: { written: 0, failed: [] } }
     const writer = await this.captioner.writer()
@@ -791,6 +797,7 @@ export class Trainings {
     if (more && t.train?.where && t.train.where !== where) throw new Error('Train more runs where the run was trained.')
     if (where === 'modal' && !(await this.cloud.workspace())) throw new Error('Sign in to Modal on the Cloud page first (steps 1 and 2).')
     if (where === 'local') await this.localReady()
+    if (where === 'ssh') await this.sshReady()
     if (where === 'runpod' && !this.runpod?.key?.()) throw new Error('Add your RunPod API key on the Cloud page first.')
     let resume = null
     if (more) {
@@ -807,6 +814,7 @@ export class Trainings {
     if (where === 'local') gpu = 'local'
     this.setTrain(id, { where, pid: null, unschedulable: null, appId: null, budgetHit: false, state: 'preparing', gpu: est.gpu, options: o, epochs: total, more: more ? { from: resume.epoch, extra: est.epochs } : null, run: more ? t.train.run : (t.train?.run || 0) + 1, name: runName, startedAt: now(), progress: null, error: null, estimate: est })
     if (where === 'local') return this.runLocal(id, { o, total, est, runName, resume, more })
+    if (where === 'ssh') return this.runSsh(id, { o, total, est, runName, resume, more })
     if (where === 'runpod') return this.runRunPod(id, { o, total, est, runName, resume, more, maxSeconds })
     const work = (async () => {
       this.active = id
@@ -894,7 +902,7 @@ export class Trainings {
     if (missing.length) throw new Error(`These H3 training files aren’t in this PC’s ComfyUI: ${missing.join(', ')}. Get them on Setup, or train in the cloud.`)
   }
   localRunning() {
-    return [...this.localRuns.values()].some(Boolean)
+    return [...this.localRuns.values(), ...this.sshRuns.values()].some(Boolean)
   }
   localRoot(t) {
     return path.join(this.folder(t.id), 'train', t.train.name)
@@ -994,6 +1002,169 @@ export class Trainings {
     tick()
   }
 
+  // ---------- 3 train on another PC over SSH (Fizgig there, free) ----------
+  // The same three commands as This PC, run by the same runner, on the PC named in Settings → ComfyUI (the SSH host that
+  // starts its ComfyUI). The set is copied over, the runner is started there in its own session (so it keeps going
+  // if IV Studio closes), and its log is read every few seconds. The checkpoints stay there until one is picked.
+  sshHost() {
+    return String(readSettings().comfySshHost || '').trim()
+  }
+  // What the other PC has: its home, Fizgig (the folder in Settings, else ~/Fizgig), its biggest NVIDIA card, and where
+  // each of the five H3 files is (found in the model folders its ComfyUI lists). -> { host, ... } or { host, error }
+  async sshInfo() {
+    const host = this.sshHost()
+    if (!host) return { host: '', error: 'Set the SSH host in Settings → ComfyUI (Start it over SSH) first: training uses the same PC.' }
+    const T = this.sshTools
+    try {
+      const home = (await T.text({ host, command: 'echo $HOME' })).trim()
+      const fiz = (await T.text({ host, command: findFizgigCommand(readSettings().fizgigRemoteFolder || '') })).trim().split('\n').filter(Boolean)
+      const gpus = parseGpus(await T.text({ host, command: 'nvidia-smi --query-gpu=index,uuid,name,memory.total --format=csv,noheader,nounits 2>/dev/null; true' }))
+      let dirs = []
+      try {
+        const folders = await fetch(`${this.studio.comfy.url}/experiment/models`, { headers: this.studio.comfy.headers() }).then((r) => r.json())
+        dirs = [...new Set(folders.filter((x) => ['diffusion_models', 'unet', 'text_encoders', 'clip', 'vae', 'loras'].includes(x.name)).flatMap((x) => x.folders || []))]
+      } catch {}
+      if (!dirs.length) dirs = [`${home}/ComfyUI/models`, `${home}/ai/ComfyUI/models`]
+      const names = Object.values(MODEL_FILES)
+      const byName = parseFound(await T.text({ host, command: findFilesCommand(dirs, names) }))
+      const files = Object.fromEntries(Object.entries(MODEL_FILES).filter(([, n]) => byName[n]).map(([k, n]) => [k, byName[n]]))
+      const missing = Object.entries(MODEL_FILES).filter(([k]) => !files[k]).map(([, n]) => n)
+      return { host, home, fizgig: fiz[0] || null, python: fiz[1] || null, gpu: gpus[0] || null, gpus, files, missing }
+    } catch (err) {
+      return { host, error: err.message }
+    }
+  }
+  async sshReady() {
+    const i = await this.sshInfo()
+    if (i.error) throw new Error(i.error)
+    if (!i.fizgig) throw new Error(`The trainer isn’t on ${i.host}. Put Fizgig in its Fizgig folder (with its venv), or set its folder in Settings.`)
+    if (!i.gpu) throw new Error(`${i.host} has no NVIDIA graphics card that nvidia-smi can read. If a card dropped off after a crash, power the PC off and on again.`)
+    if (i.missing.length) throw new Error(`These H3 training files aren’t in ${i.host}’s ComfyUI folders: ${i.missing.join(', ')}. Get them on Setup, or train in the cloud.`)
+    return i
+  }
+  sshRoot(t) {
+    return t.train.remoteRoot
+  }
+  async sshList(id) {
+    const t = this.get(id)
+    const out = await this.sshTools.text({ host: t.train.host, command: `ls -1 ${shq(`${t.train.remoteRoot}/loras`)} 2>/dev/null; true` })
+    return out.split('\n').map((x) => x.trim()).filter(Boolean)
+  }
+  async runSsh(id, { o, total, est, runName, resume, more }) {
+    const T = this.sshTools
+    const i = await this.sshReady()
+    const host = i.host
+    const t = this.get(id)
+    const mirror = path.join(this.folder(id), 'train', runName) // here: the recipe files and a copy of the log
+    const root = `${i.home}/iv-studio-train/${runName}` // there
+    fs.mkdirSync(path.join(mirror, 'loras'), { recursive: true })
+    const saveEvery = more ? t.train.saveEvery || Math.max(1, Math.round(total / o.checkpoints)) : Math.max(1, Math.round(est.epochs / o.checkpoints))
+    this.setTrain(id, { saveEvery, host, remoteRoot: root, gpuName: i.gpu.name, state: 'uploading' })
+    try {
+      let ds = null
+      if (!more) {
+        ds = await this.buildDataset(id, o)
+        if (setTooSmall(o.kind, ds)) {
+          this.setTrain(id, { state: 'failed', error: setTooSmall(o.kind, ds) })
+          return this.get(id)
+        }
+        fs.writeFileSync(path.join(mirror, 'dataset.toml'), datasetToml(runName, { detail: o.detail, images: `${root}/dataset`, cache: `${root}/cache` }))
+        this.setTrain(id, { dataset: ds })
+      }
+      const a = trainArgs({ name: runName, epochs: total, saveEvery, options: o, resume: resume?.dir, root, files: i.files })
+      fs.writeFileSync(path.join(mirror, 'commands.json'), JSON.stringify(more ? [a.train] : [a.latents, a.text, a.train], null, 1))
+      fs.writeFileSync(path.join(mirror, 'runner.py'), LOCAL_RUNNER)
+      await T.text({ host, command: `mkdir -p ${shq(`${root}/loras`)}${more ? '' : ` && rm -rf ${shq(`${root}/dataset`)} ${shq(`${root}/cache`)}`}` })
+      if (!more) {
+        await T.scp({ host, from: ds.dir, to: `${root}/`, recursive: true })
+        await T.scp({ host, from: path.join(mirror, 'dataset.toml'), to: `${root}/dataset.toml` })
+      }
+      for (const f of ['commands.json', 'runner.py']) await T.scp({ host, from: path.join(mirror, f), to: `${root}/${f}` })
+      // room on the other PC's card: ComfyUI's models out first (the voice engine here is another computer's business)
+      await this.studio.comfy.freeMemory?.().catch(() => {})
+      const size = Number((await T.text({ host, command: `stat -c %s ${shq(`${root}/train.log`)} 2>/dev/null || echo 0` })).trim()) || 0
+      fs.appendFileSync(path.join(mirror, 'train.log'), `\n[ssh] ${now()} ${more ? `train more: ${est.epochs} epochs from ${resume.epoch}` : 'start'} on ${host} (${i.gpu.name})\n`)
+      const out = (await T.text({ host, command: launchCommand({ python: i.python, fizDir: i.fizgig, root, gpuUuid: i.gpu.uuid }) })).trim().split('\n').pop()
+      const pid = Number(out)
+      if (!(pid > 1)) throw new Error(`The trainer didn’t start on ${host}.`)
+      this.setTrain(id, { state: 'training', trainingAt: now(), pid, logOffset: size })
+      this.followSsh(id)
+      return this.get(id)
+    } catch (err) {
+      this.setTrain(id, { state: 'failed', pid: null, error: err.message })
+      return this.get(id)
+    }
+  }
+  // Reads the new bytes of the run's log every three seconds: progress, the end, or the runner gone. A dropped connection
+  // is waited out (the run keeps going there); a minute without an answer says so and leaves the run for a Check.
+  followSsh(id) {
+    if (this.sshRuns.get(id)) return
+    const T = this.sshTools
+    const dec = logDecoder()
+    let rest = ''
+    let tail = ''
+    let busy = false
+    let misses = 0
+    const finish = (patch) => {
+      clearInterval(timer)
+      this.sshRuns.delete(id)
+      this.active = null
+      if (patch) this.setTrain(id, patch)
+      this.listCheckpoints(id).catch(() => {})
+    }
+    const tick = async () => {
+      if (busy) return
+      busy = true
+      try {
+        const cur = this.get(id)?.train
+        if (!cur || cur.where !== 'ssh' || cur.state !== 'training') return finish(null)
+        const r = await T.exec({ host: cur.host, command: pollCommand({ log: `${cur.remoteRoot}/train.log`, offset: cur.logOffset || 0, pid: cur.pid }) })
+        const p = r.failed ? null : parsePoll(r.stdout)
+        if (!p) {
+          if (++misses >= 20) finish({ state: 'failed', error: `Lost contact with ${cur.host} for a minute. The run may still be going there: press Check.` })
+          return
+        }
+        misses = 0
+        const text = p.bytes.length ? dec.write(p.bytes) : ''
+        if (p.bytes.length) {
+          this.setTrain(id, { logOffset: (cur.logOffset || 0) + p.bytes.length })
+          try {
+            fs.appendFileSync(path.join(this.localRoot(this.get(id)), 'train.log'), text)
+          } catch {}
+          const parts = (rest + text).split(/\r\n|\r|\n/)
+          rest = parts.pop()
+          this.active = id
+          for (const l of parts) if (l.trim()) this.line(l, this.onLog)
+          tail = (tail + text).slice(-20000)
+        }
+        const caughtUp = (this.get(id).train.logOffset || 0) >= p.size
+        const done = /\[local\] TRAINING DONE/.test(tail)
+        const failed = /\[local\] command failed/.test(tail)
+        if ((done || failed || !p.alive) && caughtUp) {
+          if (done) return finish({ state: 'done', finishedAt: now(), error: null, pid: null })
+          if (this.get(id).train.state === 'stopped') return finish(null)
+          const why = (tail.match(/(Error|error|Traceback)[^\n]*\n?[^\n]*/g) || []).pop()
+          finish({ state: 'failed', pid: null, error: `Training stopped${why ? `: ${why.trim().slice(0, 300)}` : ''}. The log is in the training folder.` })
+        }
+      } catch (err) {
+        if (++misses >= 20) finish({ state: 'failed', error: err.message })
+      } finally {
+        busy = false
+      }
+    }
+    const timer = setInterval(tick, 3000)
+    this.sshRuns.set(id, timer)
+    tick()
+  }
+  async stopSsh(id) {
+    const tt = this.get(id).train
+    if (tt?.pid) await this.sshTools.exec({ host: tt.host, command: stopCommand(tt.pid) }).catch(() => {})
+    this.setTrain(id, { state: 'stopped', pid: null })
+    const timer = this.sshRuns.get(id)
+    if (timer) clearInterval(timer)
+    this.sshRuns.delete(id)
+    return this.get(id)
+  }
   // ---------- 3 train on RunPod (the user's own account) ----------
   // A pod from Fizgig's image with the iv-studio-train volume runs resources/cloud/runpod_train.py: IV Studio
   // uploads the set and train.sh through it, starts the run and follows its log. The pod deletes itself half an
@@ -1227,6 +1398,10 @@ export class Trainings {
       else if (t.train.state === 'training') this.followLocal(id) // finds the end in the log
       return this.get(id)
     }
+    if (t.train?.where === 'ssh') {
+      if (t.train.state === 'training') this.followSsh(id) // finds where the run is, or its end
+      return this.get(id)
+    }
     if (t.train?.where === 'runpod') return this.checkRunPod(id)
     if (!t.train?.name || this.runs.has(id)) return t
     const tmp = path.join(this.folder(id), 'train', 'train.log')
@@ -1254,6 +1429,7 @@ export class Trainings {
       this.setTrain(id, { state: 'stopped', pid: null })
       return this.get(id)
     }
+    if (tt?.where === 'ssh') return this.stopSsh(id)
     if (tt?.where === 'runpod') return this.stopRunPod(id)
     await this.modal(['app', 'stop', 'iv-studio-train', '--yes'])
     this.setTrain(id, { state: 'stopped' })
@@ -1263,8 +1439,8 @@ export class Trainings {
   // ---------- 4 pick ----------
   async lastState(id) {
     const t = this.get(id)
-    if (t.train?.where === 'local' || t.train?.where === 'runpod') {
-      const names = t.train.where === 'local' ? (fs.existsSync(path.join(this.localRoot(t), 'loras')) ? fs.readdirSync(path.join(this.localRoot(t), 'loras')) : []) : await this.runpodList(id)
+    if (t.train?.where === 'local' || t.train?.where === 'runpod' || t.train?.where === 'ssh') {
+      const names = t.train.where === 'local' ? (fs.existsSync(path.join(this.localRoot(t), 'loras')) ? fs.readdirSync(path.join(this.localRoot(t), 'loras')) : []) : t.train.where === 'ssh' ? await this.sshList(id) : await this.runpodList(id)
       return names.map((n) => ({ dir: n, m: /-(\d{6})-state$/.exec(n) })).filter((x) => x.m).map((x) => ({ dir: x.dir, epoch: Number(x.m[1]) })).sort((a, b) => b.epoch - a.epoch)[0] || null
     }
     const out = await this.modal(['volume', 'ls', VOLUME, `/train/${t.train.name}/loras`, '--json'])
@@ -1305,8 +1481,8 @@ export class Trainings {
   }
   async listCheckpoints(id) {
     const t = this.get(id)
-    if (t.train?.where === 'local' || t.train?.where === 'runpod') {
-      const names = t.train.where === 'local' ? (fs.existsSync(path.join(this.localRoot(t), 'loras')) ? fs.readdirSync(path.join(this.localRoot(t), 'loras')) : []) : await this.runpodList(id)
+    if (t.train?.where === 'local' || t.train?.where === 'runpod' || t.train?.where === 'ssh') {
+      const names = t.train.where === 'local' ? (fs.existsSync(path.join(this.localRoot(t), 'loras')) ? fs.readdirSync(path.join(this.localRoot(t), 'loras')) : []) : t.train.where === 'ssh' ? await this.sshList(id) : await this.runpodList(id)
       t.checkpoints = names.filter((f) => /-\d{6}\.safetensors$/.test(f)).map((f) => ({ file: f, epoch: Number(f.match(/-(\d{6})\.safetensors$/)[1]), lora: t.checkpoints?.find((c) => c.file === f)?.lora || null })).sort((a, b) => a.epoch - b.epoch)
       return this.write(t)
     }
@@ -1344,11 +1520,12 @@ export class Trainings {
     const t = this.get(id)
     const { dir, rel, sep } = await this.loraDir(t)
     fs.mkdirSync(dir, { recursive: true })
-    if (t.train?.where === 'local' || t.train?.where === 'runpod') {
+    if (t.train?.where === 'local' || t.train?.where === 'runpod' || t.train?.where === 'ssh') {
       for (const c of t.checkpoints.filter((x) => epochs.includes(x.epoch))) {
         const to = path.join(dir, c.file)
         if (!fs.existsSync(to)) {
           if (t.train.where === 'local') fs.copyFileSync(path.join(this.localRoot(t), 'loras', c.file), to)
+          else if (t.train.where === 'ssh') await this.sshTools.scp({ host: t.train.host, from: `${t.train.remoteRoot}/loras/${c.file}`, to, up: false })
           else await this.runpodDownload(id, `loras/${c.file}`, to)
         }
         c.lora = `${rel}${sep}${c.file}`

@@ -10187,6 +10187,27 @@ button.nav-update:hover {
   right: 6px;
   font: 11px/1.4 var(--mono);
 }
+.wiz-panel-clap {
+  position: absolute;
+  top: 6px;
+  left: 46px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  background: rgba(16, 12, 14, 0.82);
+  color: var(--cream);
+  cursor: pointer;
+}
+.wiz-panel-clap:hover,
+.wiz-panel-clap:focus-visible {
+  background: var(--red);
+  outline: none;
+}
+.wiz-panel-clap-icon {
+  width: 16px;
+  height: 16px;
+}
 .wiz-panel-frame > .wiz-panel-face {
   inset: auto auto 6px 6px;
   width: 30px;
@@ -33448,4 +33469,9 @@ button.mp-use {
 .image-character-exp {
   padding-left: 10px;
   border-left: 2px solid var(--warn, #f2c14e);
+}
+.who-warn {
+  margin: 6px 0 10px;
+  color: var(--pink);
+  line-height: 1.5;
 }

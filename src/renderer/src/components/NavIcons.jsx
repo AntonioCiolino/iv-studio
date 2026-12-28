@@ -101,6 +101,14 @@ const P = {
       <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
       <path d="M9.5 4.5v15" />
     </>
+  ),
+  // a clapperboard: the board, and its hinged clapper stick with stripes
+  clapper: (
+    <>
+      <path d="M3.5 10.5V19a1 1 0 0 0 1 1h15a1 1 0 0 0 1-1v-8.5" />
+      <path d="M3.2 10.2 2.7 6.9l17.1-3.1.6 3.3z" />
+      <path d="M7.4 9.4l2.2-4.6M12.1 8.6l2.2-4.6M16.8 7.8l2.2-4.6" />
+    </>
   )
 }
 

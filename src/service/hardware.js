@@ -81,10 +81,23 @@ export function driveOf(folder, ds) {
 
 // The parts of this computer. installs: what main already knows (ComfyUI, Ollama, the harnesses, the voice
 // engine, the setup check's models, the cloud); passed in so this stays free of the app's classes.
-export async function scanHardware({ electronGpu = null, platform = process.platform, installs = {}, comfyFolder = '', videosFolder = '' } = {}) {
+// The cards the configured ComfyUI says it renders on (its /system_stats), in the shape nvidia-smi rows have. Used when that
+// ComfyUI is on another PC: this computer's own nvidia-smi and GPU can't see its cards. Names come as
+// "cuda:0 NVIDIA GeForce RTX 5060 Ti : cudaMallocAsync"; the CPU, and a ComfyUI that reports no device, give none.
+export function comfyGpus(stats) {
+  return (stats?.devices || [])
+    .filter((d) => ['cuda', 'mps'].includes(d?.type) && Number(d.vram_total) > 0)
+    .map((d) => {
+      const name = String(d.name || '').replace(/^(cuda|mps):\d+\s+/, '').replace(/\s+:\s+\w+$/, '').trim()
+      const vendor = d.type === 'mps' ? 'apple' : /\b(amd|radeon|instinct)\b/i.test(name) ? 'amd' : 'nvidia'
+      return { vendor, name, vram: Number(d.vram_total), driver: null, computeCap: null }
+    })
+}
+export async function scanHardware({ electronGpu = null, platform = process.platform, installs = {}, comfyFolder = '', videosFolder = '', comfyStats = null } = {}) {
   const smi = nvidiaSmi(platform)
   const nvidia = smi ? parseNvidiaSmi(await run(smi, ['--query-gpu=name,memory.total,driver_version,compute_cap', '--format=csv,noheader,nounits'])) : []
   const others = electronGpus(electronGpu).filter((g) => g.vendor !== 'nvidia' || !nvidia.length)
+  const remote = comfyGpus(comfyStats)
   const cpus = os.cpus()
   const ds = drives(platform)
   const models = driveOf(comfyFolder, ds)
@@ -94,7 +107,9 @@ export async function scanHardware({ electronGpu = null, platform = process.plat
     os: { platform, release: os.release(), arch: process.arch },
     cpu: { model: (cpus[0]?.model || '').replace(/\((R|TM)\)/gi, '').replace(/\s+/g, ' ').trim(), threads: cpus.length },
     ram: os.totalmem(),
-    gpus: nvidia.length ? nvidia : others,
+    // a ComfyUI on another PC decides: its cards are the ones that render, not this computer's
+    gpus: remote.length ? remote : nvidia.length ? nvidia : others,
+    gpuFrom: remote.length ? 'comfyui' : 'this PC',
     drives: ds,
     modelsDrive: models ? { ...models, folder: comfyFolder } : null,
     videosDrive: videos ? { ...videos, folder: videosFolder } : null,
@@ -129,7 +144,7 @@ const fmt = (b) => (gb(b) >= 1000 ? `${(gb(b) / 1024).toFixed(1)} TB` : `${gb(b)
 // The tiers, by the best NVIDIA card's memory (H3 runs on CUDA)
 export function tierOf(scan, { allowMps = false } = {}) {
   // Apple silicon renders on MPS and its graphics memory is the Mac's unified memory. Capped below 'top': training stays on NVIDIA.
-  const apple = scan.os?.platform === 'darwin' && ((scan.gpus || []).some((g) => g.vendor === 'apple') || /apple/i.test(scan.cpu?.model || ''))
+  const apple = scan.gpuFrom !== 'comfyui' && scan.os?.platform === 'darwin' && ((scan.gpus || []).some((g) => g.vendor === 'apple') || /apple/i.test(scan.cpu?.model || ''))
   if (apple && scan.ram && allowMps) {
     const gpu = (scan.gpus || []).find((g) => g.vendor === 'apple') || { vendor: 'apple', name: scan.cpu?.model || 'Apple silicon' }
     const v = gb(scan.ram)

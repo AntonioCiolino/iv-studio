@@ -49,6 +49,7 @@ import { ENHANCER_CHOICES, isSpeed, savedEnhancer, savedPreviewMp } from '../ser
 import { cleanNotUsed, comboOptions } from '../service/setup'
 import { managerReq } from '../service/comfyupdate'
 import { comfyHome, comfyProcesses, comfyState, comfyUp, HUNG_AFTER_MS, HUNG_MESSAGE, hungComfy, waitExit, findComfyElsewhere, findLaunchers, isComfyFolder, isLocalUrl, launch as launchComfy, launcherFor, launchersIn, noteLaunch, onThisMachine, recentLaunch, sameComfy, STOPPED_WAITING, stopComfy, waitDown, waitUp } from '../service/comfylauncher'
+import { startOverSsh } from '../service/comfyssh'
 import { ComfyInstaller, checkFolder, latestAsset, pickBuild, suggestFolder } from '../service/comfyinstall'
 import { createHash, randomBytes } from 'node:crypto'
 import { Edits, FORMATS, LOUDNESS } from '../service/edits'
@@ -93,7 +94,7 @@ import { Describer } from '../service/describe'
 import { SoftMouth } from '../service/softmouth'
 import { Reviewer } from '../service/review'
 import { Previs } from '../service/previs'
-import { findFizgig, LOCAL_TRAIN, RUNPOD_TRAIN_GPUS, SCENES, TALKS, TRAIN_DEFAULTS, TRAIN_GPUS, TRAIN_PRESETS, Trainings } from '../service/training'
+import { findFizgig, LOCAL_TRAIN, RUNPOD_TRAIN_GPUS, SCENES, SSH_TRAIN, TALKS, TRAIN_DEFAULTS, TRAIN_GPUS, TRAIN_PRESETS, Trainings } from '../service/training'
 import { TrainQueue } from '../service/trainqueue'
 import { Shinobi } from '../service/shinobi'
 import { CharacterCatalog } from '../service/characters'
@@ -1555,7 +1556,7 @@ app.whenReady().then(() => {
     // a trained style LoRA's trigger word and strength, on the LoRAs page
     setLoraPrefs: (name, patch) => civitai.setPrefs(name, patch)
   })
-  handle('training:meta', () => ({ gpus: TRAIN_GPUS, gpusBy: { modal: TRAIN_GPUS, runpod: RUNPOD_TRAIN_GPUS, local: [LOCAL_TRAIN] }, scenes: SCENES, talks: TALKS, trainDefaults: TRAIN_DEFAULTS, presets: TRAIN_PRESETS }))
+  handle('training:meta', () => ({ gpus: TRAIN_GPUS, gpusBy: { modal: TRAIN_GPUS, runpod: RUNPOD_TRAIN_GPUS, local: [LOCAL_TRAIN], ssh: [SSH_TRAIN] }, sshHost: readSettings(BASE).comfySshHost || '', scenes: SCENES, talks: TALKS, trainDefaults: TRAIN_DEFAULTS, presets: TRAIN_PRESETS }))
   // training on this PC: Fizgig's folder and the five H3 files
   handle('training:localCheck', async () => {
     const fiz = findFizgig(readSettings(BASE).fizgigFolder || '')
@@ -1566,6 +1567,11 @@ app.whenReady().then(() => {
       return { fizgig: fiz?.dir || null, missing: null, error: err.message }
     }
     return { fizgig: fiz?.dir || null, missing }
+  })
+  // training on another PC over SSH: its trainer, its card and whether the five H3 files are there
+  handle('training:sshCheck', async () => {
+    const i = await trainings.sshInfo()
+    return { host: i.host || '', fizgig: i.fizgig || null, gpu: i.gpu ? `${i.gpu.name} · ${Math.round(i.gpu.vram / 1024 ** 3)} GB` : null, missing: i.error ? null : i.missing, error: i.error || null }
   })
   handle('training:chooseFizgig', async () => {
     const r = await dialog.showOpenDialog(win, { title: 'The trainer’s folder', properties: ['openDirectory'] })
@@ -2754,7 +2760,11 @@ app.whenReady().then(() => {
   handle('hardware:scan', async () => {
     const s = readSettings(BASE)
     const local = s.target !== 'cloud' && isLocalUrl(s.comfyUrl)
-    const [gpuInfo, ollama, running] = await Promise.all([app.getGPUInfo('complete').catch(() => null), ollamaStatus().catch(() => null), local ? comfyUp(s.comfyUrl).catch(() => false) : false])
+    // a ComfyUI on another PC of the person's own is the configured one: its cards, its models, whether it is up
+    const remote = s.target !== 'cloud' && !isLocalUrl(s.comfyUrl)
+    const remoteStats = remote ? await studio.comfy.systemStats({ timeout: 8000 }).catch(() => null) : null
+    const [gpuInfo, ollama, localUp] = await Promise.all([app.getGPUInfo('complete').catch(() => null), ollamaStatus().catch(() => null), local ? comfyUp(s.comfyUrl).catch(() => false) : false])
+    const running = remote ? !!remoteStats : localUp
     const setup = running ? await studio.checkSetup().catch(() => null) : null
     // nothing at the saved address: a ComfyUI on another usual port (the Desktop app's 8000, say), offered as "Use it"
     const elsewhere = local && !running ? await findComfyElsewhere(s.comfyUrl).catch(() => null) : null
@@ -2763,7 +2773,7 @@ app.whenReady().then(() => {
       return (paths.diffusion_models || paths.checkpoints || []).map((p) => (Array.isArray(p) ? p[0] : p)).find((p) => p && fs.existsSync(p)) || null
     }
     let modelsFolder = null
-    if (running || elsewhere) {
+    if ((running && !remote) || elsewhere) {
       try {
         modelsFolder = await foldersOf(running ? null : elsewhere)
       } catch {}
@@ -2772,7 +2782,8 @@ app.whenReady().then(() => {
     // the drive to measure: the running ComfyUI's models folder, else the chosen folder, else the folder the launcher
     // IV Studio would start keeps its ComfyUI in (a shortcut's target, the Desktop app's install folder)
     const home = (f) => comfyHome(f, { readLink: (p) => shell.readShortcutLink(p) })
-    const comfyFolder = modelsFolder || s.comfyFolder || home(launcherFor(s)) || launchers.map((l) => home(l.path)).find(Boolean) || ''
+    // a ComfyUI on another PC keeps its models on that PC: no drive here to measure
+    const comfyFolder = remote ? '' : modelsFolder || s.comfyFolder || home(launcherFor(s)) || launchers.map((l) => home(l.path)).find(Boolean) || ''
     const harness = agentsStatus()
     const ids = new Set(MODEL_GROUPS.flatMap((g) => g.ids))
     const installs = {
@@ -2795,7 +2806,7 @@ app.whenReady().then(() => {
       modelsPresent: (setup?.items || []).filter((i) => i.kind === 'model' && i.status === 'ok').map((i) => i.model),
       modelSizes: Object.fromEntries((studio.manifest?.models || []).filter((m) => ids.has(m.id)).map((m) => [m.id, m.size || 0]))
     }
-    const scan = await scanHardware({ electronGpu: gpuInfo, installs, comfyFolder, videosFolder: videosDir() })
+    const scan = await scanHardware({ electronGpu: gpuInfo, installs, comfyFolder, videosFolder: videosDir(), comfyStats: remoteStats })
     // testing: IV_STUDIO_FAKE_HARDWARE=<json file> swaps in made-up parts ({ gpus, ram, os, installs }) to see other tiers
     if (process.env.IV_STUDIO_FAKE_HARDWARE) {
       const fake = JSON.parse(fs.readFileSync(process.env.IV_STUDIO_FAKE_HARDWARE, 'utf8'))
@@ -2892,7 +2903,22 @@ app.whenReady().then(() => {
   const startComfy = () =>
     (comfyStarting ||= (async () => {
       const s = readSettings(BASE)
-      if (!isLocalUrl(s.comfyUrl)) throw new Error('ComfyUI isn’t on this PC (Settings → ComfyUI), so IV Studio can’t start it.')
+      if (!isLocalUrl(s.comfyUrl)) {
+        // another PC of the person's own: start it over SSH when a host is set (comfyssh.js), else say it can't be done
+        if (!s.comfySshHost || s.target === 'cloud') throw new Error('ComfyUI isn’t on this PC (Settings → ComfyUI), so IV Studio can’t start it. To start one on another PC, set its SSH host there.')
+        if (await comfyUp(s.comfyUrl)) return { seconds: 0, already: true }
+        send('comfy:state', { state: 'starting', detail: `Starting ComfyUI on ${s.comfySshHost}` })
+        try {
+          await startOverSsh({ host: s.comfySshHost, command: s.comfySshCommand })
+          comfyWait = new AbortController()
+          const up = await waitUp(s.comfyUrl, { signal: comfyWait.signal })
+          send('comfy:state', { state: 'up', detail: `ComfyUI started in ${up.seconds} s.` })
+          return { ...up, via: 'ssh' }
+        } catch (err) {
+          send('comfy:state', { state: err.code === 'stopped' ? 'stopped' : 'failed', detail: err.message })
+          throw err
+        }
+      }
       if (await comfyUp(s.comfyUrl)) return { seconds: 0, already: true }
       const file = launcherOf(s)
       if (!file) throw new Error('No ComfyUI launcher found. Pick one in Settings → ComfyUI.')
@@ -2931,7 +2957,7 @@ app.whenReady().then(() => {
   handle('comfy:launcher', () => {
     const s = readSettings(BASE)
     const folder = s.comfyFolder && fs.existsSync(s.comfyFolder) ? s.comfyFolder : null
-    return { chosen: s.comfyLauncher || null, using: launcherOf(s), folder, inFolder: folder ? launchersIn(folder) : [], found: findLaunchers(), autoStart: s.comfyAutoStart !== false, local: isLocalUrl(s.comfyUrl) && s.target !== 'cloud', starting: !!comfyStarting }
+    return { chosen: s.comfyLauncher || null, using: launcherOf(s), folder, inFolder: folder ? launchersIn(folder) : [], found: findLaunchers(), autoStart: s.comfyAutoStart !== false, ssh: s.target !== 'cloud' && !isLocalUrl(s.comfyUrl) && !!s.comfySshHost, sshHost: s.comfySshHost || '', sshCommand: s.comfySshCommand || '', local: isLocalUrl(s.comfyUrl) && s.target !== 'cloud', starting: !!comfyStarting }
   })
   handle('comfy:chooseLauncher', async () => {
     const filters =

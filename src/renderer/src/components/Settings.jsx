@@ -582,10 +582,16 @@ function TopBarPicker({ bar, onSet, onReset, onClose }) {
 function ComfyCard({ n, settings, setSettings, notify, recheck, comfyUp, comfyBusy }) {
   const [url, setUrl] = useState(settings.comfyUrl)
   const [l, setL] = useState(null)
+  const [sshHost, setSshHost] = useState(settings.comfySshHost || '')
+  const [sshCmd, setSshCmd] = useState(settings.comfySshCommand || '')
+  const [sshFiz, setSshFiz] = useState(settings.fizgigRemoteFolder || '')
   useEffect(() => setUrl(settings.comfyUrl), [settings.comfyUrl])
+  useEffect(() => setSshHost(settings.comfySshHost || ''), [settings.comfySshHost])
+  useEffect(() => setSshCmd(settings.comfySshCommand || ''), [settings.comfySshCommand])
+  useEffect(() => setSshFiz(settings.fizgigRemoteFolder || ''), [settings.fizgigRemoteFolder])
   useEffect(() => {
     window.ivstudio.comfy.launcher().then(setL).catch(() => {})
-  }, [settings.comfyUrl, settings.comfyLauncher])
+  }, [settings.comfyUrl, settings.comfyLauncher, settings.comfySshHost])
   async function saveUrl() {
     try {
       setSettings(await window.ivstudio.settings.set({ comfyUrl: url.trim() }))
@@ -631,9 +637,58 @@ function ComfyCard({ n, settings, setSettings, notify, recheck, comfyUp, comfyBu
         </div>
       </SetField>
       {l && !l.local && (
-        <SetField label="Starting it">
-          <p className="small dim set-plain">IV Studio can start ComfyUI only when it runs on this PC.</p>
-        </SetField>
+        <>
+          <SetField
+            label="Start it over SSH"
+            hint="For a ComfyUI on another PC of yours. Enter the SSH host, a name from your ~/.ssh/config or user@host. It must log in with a key, without asking a password."
+          >
+            <div className="set-inline grow">
+              <input
+                value={sshHost}
+                placeholder="pc1080"
+                spellCheck={false}
+                onChange={(e) => setSshHost(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && sshHost.trim() !== (settings.comfySshHost || '') && set({ comfySshHost: sshHost.trim() })}
+              />
+              <button className="btn btn-small" disabled={sshHost.trim() === (settings.comfySshHost || '')} onClick={() => set({ comfySshHost: sshHost.trim() })}>
+                Save
+              </button>
+              {l.ssh && !comfyUp && !comfyBusy && <StartComfy notify={notify} recheck={recheck} />}
+            </div>
+          </SetField>
+          {l.ssh && (
+            <SetField label="Command on that PC" hint="Run there to start ComfyUI. Empty uses sudo -n systemctl start comfyui.service, which needs a passwordless sudo rule for that command.">
+              <div className="set-inline grow">
+                <input
+                  value={sshCmd}
+                  placeholder="sudo -n systemctl start comfyui.service"
+                  spellCheck={false}
+                  onChange={(e) => setSshCmd(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && sshCmd.trim() !== (settings.comfySshCommand || '') && set({ comfySshCommand: sshCmd.trim() })}
+                />
+                <button className="btn btn-small" disabled={sshCmd.trim() === (settings.comfySshCommand || '')} onClick={() => set({ comfySshCommand: sshCmd.trim() })}>
+                  Save
+                </button>
+              </div>
+            </SetField>
+          )}
+          {l.ssh && (
+            <SetField label="Trainer on that PC" hint="Where Fizgig is on that PC, with its venv, for Characters → Train → Another PC. Empty looks in ~/Fizgig. The same SSH host is used.">
+              <div className="set-inline grow">
+                <input
+                  value={sshFiz}
+                  placeholder="~/Fizgig"
+                  spellCheck={false}
+                  onChange={(e) => setSshFiz(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && sshFiz.trim() !== (settings.fizgigRemoteFolder || '') && set({ fizgigRemoteFolder: sshFiz.trim() })}
+                />
+                <button className="btn btn-small" disabled={sshFiz.trim() === (settings.fizgigRemoteFolder || '')} onClick={() => set({ fizgigRemoteFolder: sshFiz.trim() })}>
+                  Save
+                </button>
+              </div>
+            </SetField>
+          )}
+        </>
       )}
       {l?.local && (
         <>

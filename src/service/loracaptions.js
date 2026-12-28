@@ -40,6 +40,20 @@ const clean = (s) =>
 
 // The start every caption of this training has: the trigger word, then who they are for a character.
 export const captionStart = (t) => (t.kind === 'style' || !String(t.who || '').trim() ? t.trigger : `${t.trigger}, ${String(t.who).trim()}`)
+// A character's Who goes at the start of every caption, so it should only say what kind of person this is ("a young
+// woman", "a man in his 60s"). Face, hair, eyes or skin in it ends up in all the captions: the LoRA then learns those
+// words, and the trigger word gets less of the face. Returns the reason in plain words, or '' when it reads fine.
+const FACE_WORDS = /\b(hair|eyes?|eyebrows?|lashes|freckles?|skin|complexion|face|nose|lips?|mouth|jaw|cheeks?|chin|dimples?|blonde?|brunette|redhead|ginger|auburn|tanned|pale)\b/i
+export function whoProblem(who, faceText = '') {
+  const w = String(who || '').trim()
+  if (!w) return ''
+  const words = w.split(/\s+/)
+  const long = (x) => new Set(String(x).toLowerCase().match(/[a-z]{4,}/g) || [])
+  const face = long(faceText)
+  const shared = [...long(w)].filter((x) => face.has(x)).length
+  if (!FACE_WORDS.test(w) && words.length <= 10 && shared < 3) return ''
+  return 'Who goes in front of every caption, so keep it to what kind of person this is, like “a young woman”. Hair, eyes, freckles or skin written here are learned as words, and the trigger word then carries less of the face. The face belongs in the Face box below.'
+}
 
 // A writer's answer made into a training caption: no preamble, no long dashes, for a character nothing about the
 // person themselves, at most about 60 words, and the trigger (and who) in front.

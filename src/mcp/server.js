@@ -70,7 +70,7 @@ import { captionEdit, clipAudio, peakDb, QUIET_DB } from '../service/captions'
 import { listRecipes, removeRecipe, saveRecipe } from '../service/recipes'
 import { Batches, batchReport, batchState, MAX_BATCH } from '../service/batches'
 import { lintSeedance } from '../service/seedlint'
-import { comfyUp, findLaunchers, launcherFor, onThisMachine } from '../service/comfylauncher'
+import { comfyUp, findLaunchers, isLocalUrl, launcherFor, onThisMachine } from '../service/comfylauncher'
 import { MODEL_GROUPS, recommend, scanHardware } from '../service/hardware'
 import { comboOptions } from '../service/setup'
 import { harnessStatus } from '../service/harness'
@@ -1510,13 +1510,13 @@ tool('add_training_files', "Add the person's own pictures or clips (needs consen
   files: z.array(z.string()).min(1),
   caption: z.string().default('').describe('Clothes, place, framing; never the face')
 }, ({ trainingId, kind, files, caption }) => trainingView((kind === 'still' ? trainings.addStills(trainingId, files, caption) : trainings.addClips(trainingId, files, caption)).id))
-tool('estimate_training', 'Steps, minutes and dollars of a training run (Modal, RunPod or this PC by options.where), before starting it, for the given recipe (options) or for Train more (more). Also returns each preset\'s minutes and dollars, the rank and about how many checkpoints it saves, and capped (true when the budget will stop it early).', {
+tool('estimate_training', 'Steps, minutes and dollars of a training run (Modal, RunPod, this PC or another PC over SSH by options.where), before starting it, for the given recipe (options) or for Train more (more). Also returns each preset\'s minutes and dollars, the rank and about how many checkpoints it saves, and capped (true when the budget will stop it early).', {
   trainingId: z.string(),
   gpu: z.string().optional().describe('Modal: B200, H200, H100. RunPod: its GPU name (e.g. NVIDIA L40S). This PC: leave out'),
   epochs: z.number().int().min(10).max(200).optional().describe("Leave out for the preset's own"),
   options: z
     .object({
-      where: z.enum(['modal', 'runpod', 'local']).optional().describe("modal or runpod: the person's own account, billed. local: this PC, free (the trainer installed, the H3 files in ComfyUI). RunPod training starts only from the app window, which holds the key"),
+      where: z.enum(['modal', 'runpod', 'local', 'ssh']).optional().describe("modal or runpod: the person's own account, billed. local: this PC, free (the trainer installed, the H3 files in ComfyUI). ssh: another PC of theirs, free, over the SSH host set in Settings → ComfyUI (the trainer and the H3 files on that PC). RunPod training starts only from the app window, which holds the key"),
       precision: z.enum(['auto', 'int8']).optional().describe("The trainer's base: auto (fits the card; may use 4-bit on 24 GB) or int8 (accurate, the cloud's)"),
       preset: z.enum(['quick', 'standard', 'thorough']).optional().describe('quick: rank 8, short (the Fast recipe). standard: what Tess and Theo used. thorough: half as long again'),
       learn: z.enum(['look', 'look_voice']).optional().describe('look: stills only (no clips, cheaper). look_voice: stills and talking clips (the voice too)'),
@@ -1532,7 +1532,7 @@ tool('estimate_training', 'Steps, minutes and dollars of a training run (Modal, 
     .optional(),
   more: z.number().int().min(5).max(120).optional().describe('Train more: this many extra epochs on the last finished or stopped run, from its last saved state (same recipe)'),
 }, ({ trainingId, ...opts }) => trainings.estimateFor(trainings.get(trainingId), opts))
-tool('start_training', "Train the character LoRA: on this PC (options.where local, free; confirm_cost 0), or on the person's own Modal account (signed in on the Cloud page; RunPod only from the app window). The cloud costs real money: run estimate_training, tell the person the minutes and dollars, and only call this after they say yes, passing confirm_cost with that dollar figure. Runs in the background; poll get_character_training (train.state, train.progress).", {
+tool('start_training', "Train the character LoRA: on this PC (options.where local, free; confirm_cost 0), on another PC over SSH (options.where ssh, free), or on the person's own Modal account (signed in on the Cloud page; RunPod only from the app window). The cloud costs real money: run estimate_training, tell the person the minutes and dollars, and only call this after they say yes, passing confirm_cost with that dollar figure. Runs in the background; poll get_character_training (train.state, train.progress).", {
   trainingId: z.string(),
   gpu: z.string().optional().describe('Modal: B200, H200, H100. RunPod: its GPU name (e.g. NVIDIA L40S). This PC: leave out'),
   epochs: z.number().int().min(10).max(200).optional(),
@@ -1923,6 +1923,9 @@ tool('list_samplers', "The samplers and schedulers this ComfyUI offers for a sho
 tool('scan_hardware', "Check this PC, as the welcome wizard does: graphics card (NVIDIA through nvidia-smi), memory, processor, free space on each drive, and what's installed (ComfyUI, Ollama, Claude Code, Codex, voices, cloud, models). Returns the parts and recommendations: a tier (top, all, most, some, cloud) with a plain verdict, verdicts per part, tips, the way of working (local, both, cloud), suggested shot defaults (previewMp, quality, finalMp, enhancer) and which model groups are worth downloading (the person downloads them in the app: Settings → Check my PC, or Setup). Changes nothing; nothing leaves the PC. Non-NVIDIA cards are only seen in the app's own wizard.", {}, async () => {
   const s = readSettings(BASE)
   const running = await comfyUp(s.comfyUrl).catch(() => false)
+  // a ComfyUI on another PC is the configured one: its cards count, not this computer's
+  const remote = s.target !== 'cloud' && !isLocalUrl(s.comfyUrl)
+  const remoteStats = remote && running ? await studio.comfy.systemStats({ timeout: 8000 }).catch(() => null) : null
   const setup = running ? await studio.checkSetup().catch(() => null) : null
   const ollama = await ollamaStatus().catch(() => null)
   const harness = harnessStatus()
@@ -1941,13 +1944,13 @@ tool('scan_hardware', "Check this PC, as the welcome wizard does: graphics card 
     modelSizes: Object.fromEntries((studio.manifest?.models || []).filter((m) => ids.has(m.id)).map((m) => [m.id, m.size || 0]))
   }
   let modelsFolder = null
-  if (running) {
+  if (running && !remote) {
     try {
       const paths = await studio.comfy.req('/internal/folder_paths', { timeout: 5000 })
       modelsFolder = (paths.diffusion_models || paths.checkpoints || []).map((p) => (Array.isArray(p) ? p[0] : p)).find((p) => p && fs.existsSync(p)) || null
     } catch {}
   }
-  const scan = await scanHardware({ installs, comfyFolder: modelsFolder || s.comfyFolder || (launchers[0] ? path.dirname(launchers[0].path) : '') })
+  const scan = await scanHardware({ installs, comfyStats: remoteStats, comfyFolder: modelsFolder || s.comfyFolder || (launchers[0] ? path.dirname(launchers[0].path) : '') })
   return { scan, recommendations: recommend(scan, { allowMps: !!readSettings(BASE).allowMps }) }
 })
 // A paid render goes ahead only with the person's OK for at least its price (agents pass it as confirm_cost).

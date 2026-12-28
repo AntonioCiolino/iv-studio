@@ -13,7 +13,7 @@ import { LoraIcon, RefModIcon, RefModMaker, RefModPicker, SourceChooser } from '
 import CharacterProfile from './CharacterProfile'
 import { useRenderSettings } from '../useRenderPlace'
 import { refmodChip, renderPlace } from '../renderPlace'
-import { captionItems, needsCaption } from '../../../service/loracaptions'
+import { captionItems, needsCaption, whoProblem } from '../../../service/loracaptions'
 import MicButton from './MicButton'
 import { Group, InOut, RunsDot, StatusPill } from './PageKit'
 import { showFor } from '../../../service/bible'
@@ -791,6 +791,12 @@ function Design({ t, job, act, save, trainingId, notify }) {
           <span className="row-label">Who</span>
           <input value={who} onChange={(e) => setWho(e.target.value)} onBlur={() => who !== t.who && save({ who })} />
         </div>
+        {t.kind !== 'style' && whoProblem(who, faceText) && (
+          <p className="small who-warn" role="alert">
+            {whoProblem(who, faceText)}
+            {t.stills.some((x) => x.caption) && ' Captions already written keep their old start: edit them after changing this.'}
+          </p>
+        )}
         <div className="row">
           <span className="row-label">Trigger word</span>
           <input className="mono" value={trigger} onChange={(e) => setTrigger(e.target.value)} onBlur={() => trigger !== t.trigger && save({ trigger })} />
@@ -1065,7 +1071,7 @@ export function TrainingQueue({ notify, open }) {
               {e.name}
               <span className="dim small"> · {e.kind === 'style' ? 'style' : 'character'}{e.run?.more ? ` · ${e.run.more} more epochs` : ''}</span>
             </button>
-            <span className="mono small">{e.where === 'local' ? 'This PC' : `${PLACES[e.where].name} · ${e.gpu}`}</span>
+            <span className="mono small">{isFree(e.where) ? PLACES[e.where].name : `${PLACES[e.where].name} · ${e.gpu}`}</span>
             <span className="mono small">{e.priceWords}</span>
             <span className="small train-queue-status">{e.statusWords}</span>
             <span className="row-actions">
@@ -1250,9 +1256,13 @@ export function usePcCanTrain(setup) {
 
 const PLACES = {
   local: { name: 'This PC', who: 'Your graphics card' },
+  ssh: { name: 'Another PC', who: 'Your other PC’s graphics card, over SSH' },
   runpod: { name: 'RunPod', who: 'Your RunPod account' },
   modal: { name: 'Modal', who: 'Your Modal account' }
 }
+
+// the places that train free, on a graphics card of your own
+const isFree = (w) => w === 'local' || w === 'ssh'
 
 function Seg({ label, value, options, onChange, disabled, hint }) {
   return (
@@ -1284,6 +1294,7 @@ function Train({ t, act, meta, log, go, trainingId, next, pcCanTrain, notify }) 
   const [gpuPick, setGpu] = useState(t.train?.gpu || 'H200')
   const gpu = gpus.some((g) => g.id === gpuPick) ? gpuPick : where === 'modal' ? 'H200' : gpus[0].id
   const [local, setLocal] = useState(null)
+  const [ssh, setSsh] = useState(null)
   const [epochs, setEpochs] = useState('') // blank: the preset's own
   const [customBudget, setCustomBudget] = useState('')
   const [advanced, setAdvanced] = useState(false)
@@ -1298,8 +1309,10 @@ function Train({ t, act, meta, log, go, trainingId, next, pcCanTrain, notify }) 
     window.ivstudio.cloud.status().then(setCloud)
   }, [])
   const checkLocal = () => T.localCheck().then(setLocal, (e) => setLocal({ error: e.message }))
+  const checkSsh = () => T.sshCheck().then(setSsh, (e) => setSsh({ error: e.message }))
   useEffect(() => {
     if (where === 'local') checkLocal()
+    if (where === 'ssh') checkSsh()
   }, [where])
   useEffect(() => {
     T.estimate(trainingId, { gpu, epochs: Number(epochs) || undefined, options: opts }).then(setEst, () => {})
@@ -1317,14 +1330,15 @@ function Train({ t, act, meta, log, go, trainingId, next, pcCanTrain, notify }) 
   const readyBy = {
     modal: !!(cloud?.toolkit && cloud?.workspace),
     runpod: !!cloud?.runpod?.hasKey,
-    local: !!(local?.fizgig && local?.missing && !local.missing.length)
+    local: !!(local?.fizgig && local?.missing && !local.missing.length),
+    ssh: !!(ssh?.fizgig && ssh?.gpu && ssh?.missing && !ssh.missing.length && !ssh.error)
   }
   const ready = readyBy[where]
-  const free = where === 'local'
+  const free = isFree(where)
   // Train more runs where the run was trained, whatever the place picker says now (GitHub #134)
   const moreWhere = t.train?.where || where
   const readyMore = readyBy[moreWhere]
-  const moreFree = moreWhere === 'local'
+  const moreFree = isFree(moreWhere)
   const canMore = ['done', 'stopped'].includes(st) && t.train?.name
   useEffect(() => {
     if (canMore) T.estimate(trainingId, { gpu, more, options: { ...t.train.options, budget: opts.budget } }).then(setMoreEst, () => {})
@@ -1335,22 +1349,24 @@ function Train({ t, act, meta, log, go, trainingId, next, pcCanTrain, notify }) 
   function confirmBox(extra, queued) {
     const e = extra ? moreEst : est
     const place = extra ? moreWhere : where
-    const free = place === 'local'
+    const free = isFree(place)
     const gpuId = extra ? e?.gpu || t.train?.gpu : gpu
     const gpuLabel = (extra ? meta.gpusBy?.[place] || meta.gpus : gpus).find((g) => g.id === gpuId)?.label || gpuId
     return {
-      kicker: free ? 'On this PC, free' : `Uses your ${PLACES[place].name} account`,
+      kicker: place === 'ssh' ? `On ${meta.sshHost || 'your other PC'}, free` : free ? 'On this PC, free' : `Uses your ${PLACES[place].name} account`,
       title: queued ? `Add ${t.name} to the training queue?` : extra ? `Train ${t.name} ${extra} more epochs?` : `Train ${t.name}?`,
       message:
         (queued ? `It starts when the trainings before it are done${free ? '' : `, and this OK covers about $${e.dollars}; if the price goes up before it starts, it asks you again`}. ` : '') +
         (free
-          ? 'It trains on your graphics card. Don’t render while it trains; it keeps going if you close IV Studio.'
+          ? place === 'ssh'
+            ? `It trains on ${meta.sshHost || 'the other PC'}’s graphics card, which is busy meanwhile: its ComfyUI can’t render. It keeps going if you close IV Studio.`
+            : 'It trains on your graphics card. Don’t render while it trains; it keeps going if you close IV Studio.'
           : place === 'runpod'
             ? `RunPod bills by the second. The first run also downloads the H3 training files into your volume (about 42 GB, 10 to 20 minutes of GPU). The pod removes itself half an hour after training ends${opts.budget ? `, and training stops at your $${opts.budget} cap` : ''}.`
             : `Modal bills by the second and stops the GPU when training ends${opts.budget ? `, or at your $${opts.budget} cap (even if IV Studio is closed)` : ''}.`),
       details: [
         ['Recipe', extra ? `carries on from epoch ${t.train.epochs}, same recipe` : style ? `Style · rank ${est.rank} · ${est.epochs} epochs${opts.detail === 'fine' ? ' · fine detail' : ''}` : `${PRESET_TEXT[opts.preset || 'standard'][0]} · rank ${est.rank} · ${est.epochs} epochs · ${opts.learn === 'look' ? 'look only' : 'look and voice'}${opts.detail === 'fine' ? ' · fine detail' : ''}${opts.mode === 'whole' ? ' · whole look' : ''}`],
-        ['Where', free ? 'This PC' : `${PLACES[place].name} · ${gpuLabel}`],
+        ['Where', place === 'ssh' ? `${meta.sshHost || 'Another PC'}${ssh?.gpu ? ` · ${ssh.gpu}` : ''}` : free ? 'This PC' : `${PLACES[place].name} · ${gpuLabel}`],
         ...(place === 'modal' ? [['Workspace', cloud.workspace]] : []),
         ['Time', `about ${e.minutes} minutes (${e.steps} steps)${free ? ', a first estimate here' : ''}`],
         ['Cost', free ? 'free' : `about $${e.dollars}${opts.budget && e.dollars > opts.budget ? `, capped at $${opts.budget}` : ''}`]
@@ -1521,17 +1537,19 @@ function Train({ t, act, meta, log, go, trainingId, next, pcCanTrain, notify }) 
       <section className="block create-step">
         <StepHead n={3} title="Where it trains" sub="Free on your own graphics card, or rented by the second." />
         <div className="train-presets train-places">
-          {['local', 'runpod', 'modal'].map((w) => {
+          {['local', ...(meta.sshHost ? ['ssh'] : []), 'runpod', 'modal'].map((w) => {
             const list = meta.gpusBy?.[w] || []
             const from = list.length ? Math.min(...list.map((g) => g.perHour)) : 0
             return (
               <button key={w} className={`train-preset ${where === w ? 'on' : ''}`} disabled={running} onClick={() => set({ where: w })}>
                 {readyBy[w] ? <span className="wel-rec mono cw-ready">Ready</span> : w === 'local' && pcCanTrain ? <span className="wel-rec mono cw-ready">Your PC can</span> : null}
                 <h3>{PLACES[w].name}</h3>
-                <span className="mono small train-preset-cost">{w === 'local' ? 'Free' : `from $${from.toFixed(2)} an hour`}</span>
+                <span className="mono small train-preset-cost">{isFree(w) ? 'Free' : `from $${from.toFixed(2)} an hour`}</span>
                 <p className="dim small">
                   {w === 'local'
                     ? 'On your graphics card. A few hours; don’t render meanwhile.'
+                    : w === 'ssh'
+                      ? `On the graphics card of ${meta.sshHost}, over SSH. Its ComfyUI can’t render meanwhile. It keeps going if you close IV Studio.`
                     : w === 'runpod'
                       ? 'Your RunPod account, by the second. Its storage costs about $7 to $11 a month while it’s kept.'
                       : 'Your Modal account, by the second. Theo trained here in 56 minutes for about $4.10.'}
@@ -1580,6 +1598,27 @@ function Train({ t, act, meta, log, go, trainingId, next, pcCanTrain, notify }) 
           </div>
         )}
         {where === 'local' && local?.fizgig && <p className="mono small dim">Trainer: {local.fizgig}</p>}
+        {where === 'ssh' && ssh && !readyBy.ssh && (
+          <div className="small train-ready-note">
+            {ssh.error ? (
+              <p>{ssh.error}</p>
+            ) : !ssh.fizgig ? (
+              <p>The trainer isn’t on {ssh.host}. Put Fizgig in its Fizgig folder, with its venv.</p>
+            ) : !ssh.gpu ? (
+              <p>{ssh.host} has no NVIDIA graphics card it can read. If one dropped off after a crash, power the PC off and on again.</p>
+            ) : (
+              <p>These H3 training files aren’t in {ssh.host}’s ComfyUI folders yet: {ssh.missing.join(', ')}.</p>
+            )}
+            <button className="link-btn" onClick={checkSsh}>
+              Check again
+            </button>
+          </div>
+        )}
+        {where === 'ssh' && readyBy.ssh && (
+          <p className="mono small dim">
+            {ssh.host} · {ssh.gpu} · trainer {ssh.fizgig}
+          </p>
+        )}
         {!free && (
           <div className="cloud-gpus">
             {gpus.map((g) => (
@@ -1660,9 +1699,9 @@ function Train({ t, act, meta, log, go, trainingId, next, pcCanTrain, notify }) 
           )}
           {t.train.budgetHit && <p className="small pink">It reached your spending cap and stopped; the checkpoints saved by then are ready to test.</p>}
           {t.train.error && <p className="small pink">{t.train.error}</p>}
-          {st === 'training' && <p className="small dim">It keeps training {t.train.where === 'local' ? 'on this PC' : `on ${PLACES[t.train.where || 'modal'].name}`} if you close IV Studio; come back here to see how far it got.</p>}
+          {st === 'training' && <p className="small dim">It keeps training {t.train.where === 'local' ? 'on this PC' : t.train.where === 'ssh' ? `on ${t.train.host || 'the other PC'}` : `on ${PLACES[t.train.where || 'modal'].name}`} if you close IV Studio; come back here to see how far it got.</p>}
           {running && (
-            <button className="link-btn mono" onClick={async () => (await ask({ title: 'Stop training?', message: t.train.where === 'local' ? 'The epochs saved so far stay in the training folder.' : `Billing stops at once. The epochs saved so far stay in your ${PLACES[t.train.where || 'modal'].name} storage.`, confirm: 'Stop training', danger: true })) && act('Stopping', () => T.stop(trainingId))}>
+            <button className="link-btn mono" onClick={async () => (await ask({ title: 'Stop training?', message: t.train.where === 'local' ? 'The epochs saved so far stay in the training folder.' : t.train.where === 'ssh' ? `The epochs saved so far stay on ${t.train.host || 'the other PC'}.` : `Billing stops at once. The epochs saved so far stay in your ${PLACES[t.train.where || 'modal'].name} storage.`, confirm: 'Stop training', danger: true })) && act('Stopping', () => T.stop(trainingId))}>
               Stop training
             </button>
           )}
@@ -1685,7 +1724,7 @@ function Train({ t, act, meta, log, go, trainingId, next, pcCanTrain, notify }) 
                     </button>
                   ))}
                 </div>
-                {moreEst && <span className="mono small dim">~{moreEst.minutes} min · {moreFree ? 'on this PC, free' : `${PLACES[moreWhere].name} · ~$${moreEst.dollars}`}</span>}
+                {moreEst && <span className="mono small dim">~{moreEst.minutes} min · {moreFree ? (moreWhere === 'ssh' ? 'on the other PC, free' : 'on this PC, free') : `${PLACES[moreWhere].name} · ~$${moreEst.dollars}`}</span>}
                 <button className="btn" disabled={!readyMore || !moreEst} onClick={() => start(more)}>
                   Train {more} more
                 </button>

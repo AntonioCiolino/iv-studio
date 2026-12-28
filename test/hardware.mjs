@@ -1,6 +1,6 @@
 // Check my PC: what recommend() says for made-up machines, and the nvidia-smi and GPU readers. node test/hardware.mjs
 import assert from 'node:assert/strict'
-import { electronGpus, parseNvidiaSmi, recommend, tierOf } from '../src/service/hardware.js'
+import { comfyGpus, electronGpus, parseNvidiaSmi, recommend, scanHardware, tierOf } from '../src/service/hardware.js'
 
 const GB = 1024 ** 3
 let n = 0
@@ -140,4 +140,29 @@ ok('an old NVIDIA driver on Windows gets a tip', () => {
   assert.ok(r.tips.some((t) => /driver is 546.33/.test(t.text)))
 })
 
+// the configured ComfyUI decides when it is on another PC: this computer's own cards can't see its card
+const STATS_5060 = { system: { os: 'linux' }, devices: [{ name: 'cuda:0 NVIDIA GeForce RTX 5060 Ti : cudaMallocAsync', type: 'cuda', index: 0, vram_total: 16608919552 }] }
+ok('a ComfyUI’s /system_stats becomes cards', () => {
+  const g = comfyGpus(STATS_5060)
+  assert.equal(g.length, 1)
+  assert.equal(g[0].vendor, 'nvidia')
+  assert.equal(g[0].name, 'NVIDIA GeForce RTX 5060 Ti')
+  assert.equal(g[0].vram, 16608919552)
+  assert.deepEqual(comfyGpus({ devices: [{ name: 'cpu', type: 'cpu', vram_total: 64e9 }] }), [])
+  assert.deepEqual(comfyGpus(null), [])
+  assert.equal(comfyGpus({ devices: [{ name: 'cuda:0 AMD Radeon RX 7900 XTX : native', type: 'cuda', vram_total: 24e9 }] })[0].vendor, 'amd')
+})
+await (async () => {
+  const mac = await scanHardware({ platform: 'darwin', comfyStats: STATS_5060 })
+  assert.equal(mac.gpuFrom, 'comfyui')
+  assert.equal(mac.gpus[0].name, 'NVIDIA GeForce RTX 5060 Ti')
+  // a Mac with the Apple GPU switch on still rates the PC that renders, not its own unified memory
+  const t = tierOf({ ...mac, ram: 128 * GB, cpu: { model: 'Apple M4 Max' } }, { allowMps: true })
+  assert.equal(t.id, 'most')
+  assert.equal(t.gpu.name, 'NVIDIA GeForce RTX 5060 Ti')
+  const own = await scanHardware({ platform: 'darwin' })
+  assert.equal(own.gpuFrom, 'this PC')
+  n++
+  console.log('ok a remote ComfyUI’s card sets the tier, even on a Mac with the Apple GPU switch on')
+})()
 console.log(`hardware: ${n}/${n}`)

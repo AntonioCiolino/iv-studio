@@ -19,6 +19,7 @@ import { ToolWriter } from './PromptWriter'
 import { useAccount } from './ComfyAccount'
 import { useHiggsfieldPlan } from './Providers'
 import WizIcon from './WizIcons'
+import { NavIcon } from './NavIcons'
 import posterFilm from '../assets/pages/projects.webp'
 import posterAd from '../assets/pages/effects.webp'
 import posterMv from '../assets/workflows/musicvideo.webp'
@@ -2219,7 +2220,7 @@ function ShotPictureLoras({ v, sh, fam, auto, fams, notify, go, edit }) {
 // Each lane holds its shots in film order; drag a shot to another lane, or add one where it's needed. The end card is
 // the last tile. Beside the lanes, the picked shot in the platform's frame with its safe zones, and the ad's length
 // filling up against its goal.
-function AdLanes({ v, act, characters, face, film, setStep, onOpen, onTakes }) {
+function AdLanes({ v, act, characters, face, film, setStep, onOpen, onTakes, openShot }) {
   const shots = v.scenes.flatMap((sc) => sc.shots.map((sh) => ({ sc, sh })))
   const beats = beatsOf(shots.map((x) => x.sh), v.ad)
   const a = adBrief(v.ad)
@@ -2286,7 +2287,7 @@ function AdLanes({ v, act, characters, face, film, setStep, onOpen, onTakes }) {
                 </header>
                 {mine.map((x) => (
                   <div key={x.sh.id} className={`ad-shot ${x.k === sel ? 'sel' : ''}`} draggable onDragStart={(e) => e.dataTransfer.setData('text/iv-shot', x.sh.id)} onMouseEnter={() => setSel(x.k)} onFocus={() => setSel(x.k)}>
-                    <Panel v={v} sh={x.sh} n={x.k + 1} film={film} ch={characters.find((c) => c.id === x.sh.character)} face={face} onClick={() => (setSel(x.k), open(x))} />
+                    <Panel v={v} sh={x.sh} n={x.k + 1} film={film} ch={characters.find((c) => c.id === x.sh.character)} face={face} onClick={() => (setSel(x.k), open(x))} onShots={x.sh.projectId && openShot ? () => openShot(x.sh.projectId) : null} />
                   </div>
                 ))}
                 <button type="button" className="ad-lane-add" onClick={() => addTo(bt.id)}>
@@ -2624,7 +2625,7 @@ function Board({ v, act, characters, openShot, setStep, mode, filmShotToCreate, 
           The writer left out {b.restoredLines === 1 ? 'one line' : `${b.restoredLines} lines`} of your script, so {b.restoredLines === 1 ? 'it has a shot' : 'they have shots'} of {b.restoredLines === 1 ? 'its' : 'their'} own, in a plain medium close-up. Open {b.restoredLines === 1 ? 'it' : 'them'} to change the camera or the action.
         </p>
       )}
-      {v.kind === 'ad' && v.scenes.length > 0 && <AdLanes v={v} act={act} characters={characters} face={face} film={film} setStep={setStep} onOpen={(sceneId, shotId) => setOpen({ sceneId, shotId })} onTakes={(id) => setTakes(id)} />}
+      {v.kind === 'ad' && v.scenes.length > 0 && <AdLanes v={v} act={act} characters={characters} face={face} film={film} setStep={setStep} onOpen={(sceneId, shotId) => setOpen({ sceneId, shotId })} onTakes={(id) => setTakes(id)} openShot={openShot} />}
       {v.kind !== 'ad' && v.scenes.map((sc, k) => (
         <div key={sc.id} className="wiz-scene">
           <div className="wiz-scene-head">
@@ -2663,6 +2664,7 @@ function Board({ v, act, characters, openShot, setStep, mode, filmShotToCreate, 
                 ch={characters.find((c) => c.id === sh.character)}
                 face={face}
                 onClick={() => (film && sh.state.status === 'pick' ? setTakes(sh.id) : setOpen({ sceneId: sc.id, shotId: sh.id }))}
+                onShots={sh.projectId && openShot ? () => openShot(sh.projectId) : null}
               />
             ))}
             {!film && !planning && (
@@ -2787,7 +2789,7 @@ function Animatic({ v, a, unvoiced, onVoice, onClose }) {
   )
 }
 
-function Panel({ v, sh, n, film, ch, face, onClick }) {
+function Panel({ v, sh, n, film, ch, face, onClick, onShots }) {
   const st = sh.state
   const [stateLabel, tone] = FILM_STATE[st.status] || FILM_STATE.draft
   // a paid shot in the queue says where it stands (waiting for your OK, or its turn)
@@ -2809,6 +2811,24 @@ function Panel({ v, sh, n, film, ch, face, onClick }) {
           <span className="wiz-panel-blank mono small" title={sh.sketchError || undefined}>{sh.sketchSet ? 'Sketching…' : sh.sketchError ? 'Couldn’t sketch it' : sh.prompt ? 'No sketch yet' : v.breakdown?.state === 'running' ? 'Planning…' : 'No prompt yet'}</span>
         )}
         <span className="wiz-panel-n">{n}</span>
+        {onShots && (
+          <span
+            role="button"
+            tabIndex={0}
+            className="wiz-panel-clap"
+            title="Open this shot in Shots"
+            aria-label={`Open shot ${n} in Shots`}
+            onClick={(e) => (e.stopPropagation(), onShots())}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' && e.key !== ' ') return
+              e.preventDefault()
+              e.stopPropagation()
+              onShots()
+            }}
+          >
+            <NavIcon id="clapper" className="wiz-panel-clap-icon" />
+          </span>
+        )}
         {sh.slot && <span className="wiz-panel-slot wiz-panel-cont">{sh.slot}</span>}
         <span className="wiz-panel-secs mono">{sh.seconds}s</span>
         <ModelBadge v={v} sh={sh} />
