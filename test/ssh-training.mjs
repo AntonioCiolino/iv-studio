@@ -1,6 +1,7 @@
 // Training on another PC over SSH (sshtrain.js): the commands it sends, what it reads back, and how it picks the card.
 // Stand-in ssh only: nothing is run or reached.   node test/ssh-training.mjs
 import assert from 'node:assert/strict'
+import { estimate } from '../src/service/training.js'
 import { findFilesCommand, findFizgigCommand, launchCommand, parseFound, parseGpus, parsePoll, pollCommand, scp, shq, sshExec, sshOptions, stopCommand } from '../src/service/sshtrain.js'
 let n = 0
 const ok = async (name, fn) => (await fn(), n++, console.log('ok', name))
@@ -87,5 +88,15 @@ await ok('stop sends the group, then the pid, and refuses a nonsense pid', () =>
   assert.match(c, /kill -KILL -- -4321/)
   assert.throws(() => stopCommand(0), /No run/)
   assert.throws(() => stopCommand('1; rm -rf /'), /No run/)
+})
+await ok('the estimate for another PC times stills and clips apart, as measured on a 5060 Ti', () => {
+  const stills = estimate({ items: 8, epochs: 60, gpu: 'ssh', where: 'ssh', clips: 0 })
+  assert.equal(stills.steps, 480)
+  assert.ok(stills.minutes >= 15 && stills.minutes <= 30, `stills only: ${stills.minutes} min`)
+  const clips = estimate({ items: 24, epochs: 60, gpu: 'ssh', where: 'ssh', clips: 8 })
+  assert.equal(clips.steps, 1440)
+  assert.ok(clips.minutes >= 130 && clips.minutes <= 175, `8 stills and 8 clips: ${clips.minutes} min`)
+  assert.equal(stills.dollars, 0)
+  assert.equal(estimate({ items: 24, epochs: 60, gpu: 'H200' }).minutes, estimate({ items: 24, epochs: 60, gpu: 'H200', clips: 8 }).minutes) // the cloud's figures don't use clips
 })
 console.log(`ssh-training: ${n}/${n}`)

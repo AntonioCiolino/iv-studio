@@ -115,8 +115,10 @@ Before the first real run:
   when it contains face, hair, eyes or skin words.
 - Clips encode at a smaller size if less than about 14 GB of the card is free (Fizgig says so in its log). The stills,
   which carry the face, are not affected.
-- Start with the **Quick** preset. Whether 16 GB is enough for H3 has not been measured; the seconds-per-step shown is an
-  estimate until one run measures it.
+- Start with the **Quick** preset and **Look only**. Measured on the 5060 Ti (16 GB): H3 fits, but Fizgig's auto plan
+  trains on a 4-bit base (about 9% quantization error, against about 0.17% for int8) with 40 blocks swapped. A still's step
+  takes about 1.6 s and a clip's about 15 s, so 8 stills at 60 epochs is about 20 minutes, and the same set with 8 clips
+  is about 2.4 hours. Test a checkpoint before committing to a long run. Forcing int8 needs more swapping than this card has.
 
 ## When something is wrong
 

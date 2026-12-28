@@ -115,12 +115,15 @@ export function suggestTrigger(name) {
 // Steps, minutes and dollars for a run. items: stills + clips; clips cost more per step, which the
 // measured seconds-per-step already averages in for a Tess-like mix. Fine detail (about 0.5 MP) costs about twice
 // as much per step as the normal 0.25 MP.
-export function estimate({ items, epochs, gpu = 'B200', detail = 'normal', where = 'modal', precision = 'auto' }) {
+export function estimate({ items, epochs, gpu = 'B200', detail = 'normal', where = 'modal', precision = 'auto', clips = 0 }) {
   const list = trainGpus(where)
   const g = list.find((x) => x.id === gpu) || list[0]
   const steps = items * epochs
   const per = precision === 'int8' && g.secPerStepInt8 ? g.secPerStepInt8 : g.secPerStep
-  const minutes = (steps * per * (detail === 'fine' ? 2 : 1)) / 60 + 7 // caching the dataset and starting up
+  // a location measured with clips (secPerClipStep) times a clip's step apart from a still's: items counts a clip twice
+  // (the clip, and its sharpest frame as a photo), so an epoch is its stills, plus its clips at the clip step and their frames
+  const perEpoch = g.secPerClipStep ? (items - 2 * clips) * per + clips * (g.secPerClipStep + per) : items * per
+  const minutes = (epochs * perEpoch * (detail === 'fine' ? 2 : 1)) / 60 + 7 // caching the dataset and starting up
   return { steps, minutes: Math.ceil(minutes), dollars: g.perHour ? +((minutes / 60) * g.perHour + 0.15).toFixed(2) : 0, gpu: g.id, perHour: g.perHour, where }
 }
 
@@ -204,9 +207,11 @@ export const RUNPOD_TRAIN_GPUS = [
 // This PC: free. Measured on an RTX 4090 (24 GB, 64 GB RAM) with Theo's set, 2026-11-07: Fizgig's auto plan
 // (a 4-bit base, 40 blocks streamed) 3.17 s a step, peak 9.5 GB; the int8 base (40 blocks streamed) 6.73 s, peak 13.8 GB.
 export const LOCAL_TRAIN = { id: 'local', label: 'This PC', perHour: 0, secPerStep: 3.2, secPerStepInt8: 6.7, note: 'Free. Your graphics card is busy while it trains.' }
-// Another PC of the person's own, over SSH (sshtrain.js). secPerStep is an estimate: the 4090's measured figure, slowed for
-// a 16 GB card of this class. No run has measured it yet.
-export const SSH_TRAIN = { id: 'ssh', label: 'Another PC (SSH)', perHour: 0, secPerStep: 10, secPerStepInt8: 14, note: 'Free. The other PC’s graphics card is busy while it trains. The time is an estimate: it hasn’t been measured on that card.' }
+// Another PC of the person's own, over SSH (sshtrain.js). Measured on an RTX 5060 Ti (16 GB, Fizgig's auto plan: a 4-bit
+// base with 40 blocks swapped, 2026-12-28): a still's step takes about 1.6 s, a clip's about 15 s (a clip trains at
+// 6.8 MP with the blocks streamed). An 8 stills + 8 clips set is about 2.4 hours at 60 epochs, the same set as stills about 20 minutes.
+// Other cards and int8 are not measured; a bigger card will be faster.
+export const SSH_TRAIN = { id: 'ssh', label: 'Another PC (SSH)', perHour: 0, secPerStep: 1.7, secPerClipStep: 15, note: 'Free. The other PC’s graphics card is busy while it trains. The time is measured on a 16 GB RTX 5060 Ti: other cards will differ.' }
 export const TRAIN_WHERE = ['modal', 'runpod', 'local', 'ssh']
 export const trainGpus = (where) => (where === 'runpod' ? RUNPOD_TRAIN_GPUS : where === 'local' ? [LOCAL_TRAIN] : where === 'ssh' ? [SSH_TRAIN] : TRAIN_GPUS)
 
@@ -753,15 +758,15 @@ export class Trainings {
     const items = Math.round(this.keptStills(t).length + clips * 2)
     if (more) {
       const e = Math.max(1, Math.round(Number(more)))
-      const est = estimate({ items, epochs: e, gpu: g, detail: o.detail, where: o.where, precision: o.precision })
+      const est = estimate({ items, epochs: e, gpu: g, detail: o.detail, where: o.where, precision: o.precision, clips })
       return { ...est, epochs: e, more: true, options: o, capped: !!(o.budget && est.dollars > o.budget) }
     }
     const e = Math.round(epochs || epochsFor(items, o))
-    const est = estimate({ items, epochs: e, gpu: g, detail: o.detail, where: o.where, precision: o.precision })
+    const est = estimate({ items, epochs: e, gpu: g, detail: o.detail, where: o.where, precision: o.precision, clips })
     const presets = Object.fromEntries(
       (o.kind === 'style' ? ['style'] : CHARACTER_PRESETS).map((k) => {
         const pe = epochsFor(items, { ...o, preset: k })
-        const x = estimate({ items, epochs: pe, gpu: g, detail: o.detail, where: o.where, precision: o.precision })
+        const x = estimate({ items, epochs: pe, gpu: g, detail: o.detail, where: o.where, precision: o.precision, clips })
         return [k, { epochs: pe, minutes: x.minutes, dollars: x.dollars }]
       })
     )
