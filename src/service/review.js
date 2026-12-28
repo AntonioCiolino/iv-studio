@@ -10,6 +10,7 @@ import { isHarness } from './harness.js'
 //   Claude Code / Codex see the frames as files (harness.js); the local writer sees them through Ollama when its
 //   model has vision. Context IR can't review, so it falls back to the local writer.
 import fs from 'node:fs'
+import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { DIRECTING, DIRECTING_SOURCE } from './directing.js'
 import { harnessJson } from './harness.js'
@@ -105,15 +106,21 @@ export class Reviewer {
   }
 
   // The take's file: a preview by its candidate number, or a finish job's final.
-  take(job, candidate) {
-    if (job.kind === 'finish') {
-      const out = job.outputs.find((o) => o.kind === 'final') || job.outputs.find((o) => o.kind === 'master')
-      return out?.path && fs.existsSync(out.path) ? { file: out.path, key: 'final', brief: this.studio().getJob(job.parent, { refresh: false }) } : null
+  async take(job, candidate) {
+    const final = job.kind === 'finish'
+    const out = final
+      ? job.outputs.find((o) => o.kind === 'final') || job.outputs.find((o) => o.kind === 'master')
+      : job.outputs.find((o) => o.kind === 'preview' && o.candidate === candidate)
+    if (!out) return null
+    let file = out.path && fs.existsSync(out.path) ? out.path : null
+    // a render made by a ComfyUI on another PC has no file here, only a link: bring a copy to this PC
+    if (!file && out.url) {
+      const studio = this.studio()
+      file = await studio.localCopy(out, path.join(studio.dataDir, 'cache', 'review')).catch(() => null)
     }
-    const out = job.outputs.find((o) => o.kind === 'preview' && o.candidate === candidate)
-    return out?.path && fs.existsSync(out.path) ? { file: out.path, key: String(candidate), brief: job } : null
+    if (!file) return null
+    return { file, key: final ? 'final' : String(candidate), brief: final ? this.studio().getJob(job.parent, { refresh: false }) : job }
   }
-
   // The shot's earlier reviewed runs (at most 3), oldest first: how each was made, whether it had another prompt
   // (revised) or other references (reref) than this one, and its takes' (and finals') unmet problems. brief is the
   // previews job this take came from (a final's parent).
@@ -180,7 +187,7 @@ export class Reviewer {
     this.busy.add(key)
     try {
       const job = this.studio().getJob(jobId, { refresh: false })
-      const t = this.take(job, candidate)
+      const t = await this.take(job, candidate)
       if (!t) throw new Error('That take has no video on this PC to review.')
       const req = t.brief.plan?.request || {}
       const prompt = t.brief.plan?.asked?.prompt ?? req.prompt ?? ''
