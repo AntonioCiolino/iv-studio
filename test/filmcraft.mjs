@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { continuityCheck, coverageRules, dropped, loadSlate, lookbook, promptVariants, rewritePrompt, scrubNames, setupSnippets, shotListCsv, shotListMarkdown, withSetups, withoutSetups } from '../src/service/filmcraft.js'
+import { continuityCheck, coverageRules, dropped, joinSections, loadSlate, lookbook, promptSections, promptVariants, repairBreaks, rewritePrompt, scrubNames, setupSnippets, shotListCsv, shotListMarkdown, withSetups, withoutSetups } from '../src/service/filmcraft.js'
 import { setLlmSource } from '../src/service/llm.js'
 import { lookWords, Productions } from '../src/service/productions.js'
 
@@ -21,8 +21,9 @@ const test = async (name, fn) => {
 const RES = path.resolve('resources')
 const PROMPT = 'integrated_multimodal_description: [Shot 1] Live-action. {char} waits at a bus stop in the rain and says <d>[English] Late again.</d> <Picture 1> is the shelter.\n\noverall_soundscape: Rain on the roof.\n\nnon_diegetic_music: N/A'
 
-// the stand-in writer answers by what the system message asks for
+// the stand-in writer answers by what the system message asks for (or with the next queued answer)
 const seen = []
+const queued = []
 const server = http.createServer((req, res) => {
   let body = ''
   req.on('data', (c) => (body += c))
@@ -32,7 +33,8 @@ const server = http.createServer((req, res) => {
     const j = JSON.parse(body)
     const sys = j.messages[0].content
     const user = j.messages.at(-1).content
-    seen.push({ sys, user })
+    seen.push({ sys, user, schema: j.response_format?.json_schema?.schema })
+    if (queued.length) return send(queued.shift())
     if (/script supervisor/.test(sys)) return send({ issues: [{ severity: 'error', shots: ['1.2'], issue: 'Her coat turns red.', fix: 'Say "grey coat" in shot 1.2.' }] })
     if (/^You are a cinematographer/.test(sys)) return send({ tone: 'Melancholy, hushed.', palette: 'Teal and amber, Wong Kar-wai style.', lighting: 'Neon spill.', lens: 'Long lens.', movement: 'Step-printed handheld.', blocking: 'Close and cramped.', texture: 'Heavy grain.' })
     if (/three variants/.test(sys)) return send({ variants: [{ label: 'Light first', prompt: PROMPT.replace('Rain on', 'Hard rain on') }, { label: 'Composition first', prompt: PROMPT }, { label: 'Lost a line', prompt: PROMPT.replace(/<d>.*?<\/d>/, '') }] })
@@ -109,6 +111,87 @@ await test('what a rewrite dropped: spoken lines, kept words and labels', () => 
   assert.deepEqual(dropped('a bus stop', 'a shelter', ['bus stop']), ['bus stop'])
 })
 
+// a references prompt with every section, each starting a line, and one [Shot N] per line in the description
+const REF = [
+  'subject_definitions:\n<Subject 1> is the ranger, whose face is derived from <Picture 1>.\n<Subject 2> is the ferryman.',
+  'summary:\n[reference generation] <Subject 1> crosses the river on the ferry and steps ashore.',
+  'retention_analysis:\n<Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved - Identity, red hair.',
+  'detailed_description:\nLive-action, dawn mist.\n[Shot 1] A wide shot of the ferry on a grey river.\n[Shot 2] At 00:05.000, <Subject 1> says: <d>[English] Keep the change.</d>',
+  'overall_soundscape:\nWater slaps the hull.',
+  'non_diegetic_music:\nN/A'
+].join('\n')
+const FIXED = ['subject_definitions', 'summary', 'retention_analysis', 'non_diegetic_music']
+const bodyOf = (p, name) => promptSections(p).sections.find((x) => x.name === name)?.body
+await test("a prompt's sections: found in order, and put back together exactly", () => {
+  const s = promptSections(REF)
+  assert.deepEqual(s.sections.map((x) => x.name), ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music'])
+  assert.equal(joinSections(s), REF)
+  assert.equal(joinSections(promptSections(PROMPT)), PROMPT)
+  assert.equal(promptSections('A woman waits at a bus stop.'), null)
+  assert.equal(repairBreaks('detailed_description: x overall_soundscape: y'), 'detailed_description: x\noverall_soundscape: y')
+})
+await test('what a rewrite dropped: [Shot N] labels and whole sections too', () => {
+  const flat = REF.replace('[Shot 2] ', '').replace(/\noverall_soundscape:\nWater slaps the hull\./, '')
+  assert.deepEqual(dropped(REF, flat), ['[Shot 2]', 'overall_soundscape:'])
+  // retention_analysis names shots too, but only the description's labels are the cuts
+  assert.deepEqual(dropped(REF, REF.replace('\n[Shot 2] ', ' ')), ['[Shot 2]'])
+  assert.deepEqual(dropped(REF, REF.replace(/\[Shot 2\]/g, '')), ['[Shot 2]'])
+})
+await test('variants of a sectioned prompt: shot by shot, with the other sections kept as they were', async () => {
+  // what a small writer sends back: one variant fine; one with labels in its fields, a shot running into the next,
+  // a cut time left out and the music written into the sound; one with the whole description in one line
+  const line = '<Subject 1> says: <d>[English] Keep the change.</d>'
+  queued.push({
+    variants: [
+      { label: 'Composition first', sections: { description: 'Live-action, symmetrical frames.', shot_1: 'A centred wide of the ferry.', shot_2: `At 00:05.000, a two-shot as ${line}`, overall_soundscape: 'Water slaps the hull.' } },
+      { label: 'Light first', sections: { description: 'detailed_description: Live-action, gold dawn.', shot_1: '[Shot 1] Low sun through mist. [Shot 2] stray words', shot_2: `Backlit, ${line}`, overall_soundscape: 'Birds and water. non_diegetic_music: A cello.' } },
+      { label: 'Motion first', sections: { detailed_description: `Live-action. [Shot 1] The camera tracks the ferry. [Shot 2] At 00:05.000, it whips to ${line}`, overall_soundscape: '' } }
+    ]
+  })
+  const v = await promptVariants(writer, { prompt: REF })
+  const asked = seen.at(-1)
+  assert.match(asked.sys, /"shot_1" \(\[Shot 1\]'s words/)
+  assert.deepEqual(asked.schema.properties.variants.items.properties.sections.required, ['description', 'shot_1', 'shot_2', 'overall_soundscape'])
+  assert.deepEqual(v.map((x) => x.label), ['Composition first', 'Light first', 'Motion first'])
+  for (const x of v) {
+    assert.deepEqual(promptSections(x.prompt).sections.map((s) => s.name), promptSections(REF).sections.map((s) => s.name), x.label)
+    for (const name of FIXED) assert.equal(bodyOf(x.prompt, name), bodyOf(REF, name), `${x.label}: ${name}`)
+    assert.deepEqual(x.missing, [], x.label)
+    assert.deepEqual(bodyOf(x.prompt, 'detailed_description').split('\n').map((l) => l.match(/^\[Shot \d\]/)?.[0] || 'start'), ['start', '[Shot 1]', '[Shot 2]'], x.label)
+  }
+  assert.equal(bodyOf(v[0].prompt, 'detailed_description'), `Live-action, symmetrical frames.\n[Shot 1] A centred wide of the ferry.\n[Shot 2] At 00:05.000, a two-shot as ${line}`)
+  assert.equal(bodyOf(v[1].prompt, 'detailed_description'), `Live-action, gold dawn.\n[Shot 1] Low sun through mist.\n[Shot 2] At 00:05.000, Backlit, ${line}`, 'labels cut, the cut time put back')
+  assert.equal(bodyOf(v[1].prompt, 'overall_soundscape'), 'Birds and water.')
+  assert.equal(bodyOf(v[2].prompt, 'detailed_description'), `Live-action.\n[Shot 1] The camera tracks the ferry.\n[Shot 2] At 00:05.000, it whips to ${line}`)
+  assert.equal(bodyOf(v[2].prompt, 'overall_soundscape'), 'Water slaps the hull.', 'an empty section keeps its text')
+})
+await test('variants: a writer that sends the whole prompt on one line still gets its sections back', async () => {
+  const flat = REF.replace(/\n/g, ' ').replace('Water slaps the hull.', 'Rain on the river.').replace('A wide shot', 'A low wide shot')
+  queued.push({ variants: [{ label: 'A', prompt: flat }, { label: 'B', prompt: flat }, { label: 'C', prompt: flat }] })
+  const v = await promptVariants(writer, { prompt: REF })
+  assert.equal(bodyOf(v[0].prompt, 'overall_soundscape'), 'Rain on the river.')
+  assert.match(bodyOf(v[0].prompt, 'detailed_description'), /\n\[Shot 1\] A low wide shot/)
+  for (const name of FIXED) assert.equal(bodyOf(v[0].prompt, name), bodyOf(REF, name))
+  assert.deepEqual(v[0].missing, [])
+})
+await test('variants: asked once more when a variant lost a spoken line', async () => {
+  const fine = { description: 'Live-action.', shot_1: 'A wide.', shot_2: 'At 00:05.000, <Subject 1> says: <d>[English] Keep the change.</d>', overall_soundscape: 'Water.' }
+  queued.push({ variants: [{ label: 'A', sections: { ...fine, shot_2: 'At 00:05.000, <Subject 1> pays him.' } }, { label: 'B', sections: fine }, { label: 'C', sections: fine }] }, { variants: [{ label: 'A', sections: fine }, { label: 'B', sections: fine }, { label: 'C', sections: fine }] })
+  const before = seen.length
+  const v = await promptVariants(writer, { prompt: REF })
+  assert.equal(seen.length - before, 2)
+  assert.ok(v.every((x) => x.missing.length === 0))
+})
+await test('a note on a sectioned prompt: every section is a field, and the prompt comes back in its order', async () => {
+  const sections = Object.fromEntries(promptSections(REF).sections.map((s) => [s.name, s.body]))
+  // the writer returns the sections in another order, the music changed as the note asked
+  queued.push({ sections: { non_diegetic_music: 'A low cello.', ...sections, non_diegetic_music: 'A low cello.' }, reply: 'Added a cello.' })
+  const r = await rewritePrompt(writer, { prompt: REF, tool: 'note', note: 'add a cello' })
+  assert.deepEqual(seen.at(-1).schema.properties.sections.required, promptSections(REF).sections.map((s) => s.name))
+  assert.equal(r.prompt, REF.replace('non_diegetic_music:\nN/A', 'non_diegetic_music:\nA low cello.'))
+  assert.equal(r.reply, 'Added a cello.')
+  assert.deepEqual(r.missing, [])
+})
 await test("a lookbook's names never reach the prompt", () => {
   assert.equal(scrubNames('Teal and amber, Wong Kar-wai style.', 'Wong Kar-wai'), 'Teal and amber, the look style.')
   assert.equal(scrubNames('deep shadows like Roger Deakins and Christopher Doyle', 'Roger Deakins and Christopher Doyle'), 'deep shadows like the look and the look')

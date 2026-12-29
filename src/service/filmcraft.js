@@ -115,9 +115,103 @@ export function shotListMarkdown(p, { prompts = false } = {}) {
   return lines.filter((l, i, a) => !(l === '' && a[i - 1] === '')).join('\n')
 }
 
+// ---------- a prompt's sections ----------
+// An H3 prompt is a few named sections (subject_definitions, summary, ..., non_diegetic_music), each starting a line.
+// The prompt tools below send the writer one field per section and put the prompt back together here, in the
+// original order with the original line breaks: a small writer asked for a whole sectioned prompt inside one JSON
+// string tends to lose the line breaks, drop or reorder sections, or add one the prompt never had.
+export const SECTION_NAMES = ['integrated_multimodal_description', 'detailed_description', 'overall_soundscape', 'non_diegetic_music', 'subject_definitions', 'summary', 'retention_analysis']
+const SECTION_AT = new RegExp(`(^|\\n)([ \\t]*)(${SECTION_NAMES.join('|')})[ \\t]*:`, 'g')
+// The sections the variants rewrite; the rest (who is who, the summary, what's kept, the music) is copied as it is.
+const VARIED = ['integrated_multimodal_description', 'detailed_description', 'overall_soundscape']
+// { head, sections: [{ name, indent, lead, body, trail }] }, or null when the prompt has no sections (or one twice).
+// lead and trail are the original whitespace around a section's text, so it goes back together the same way.
+export function promptSections(prompt) {
+  const s = String(prompt || '')
+  const marks = [...s.matchAll(SECTION_AT)].map((m) => ({ name: m[3], indent: m[2], at: m.index + m[1].length, end: m.index + m[0].length }))
+  if (!marks.length || new Set(marks.map((m) => m.name)).size !== marks.length) return null
+  const sections = marks.map((m, i) => {
+    const raw = s.slice(m.end, i + 1 < marks.length ? marks[i + 1].at : s.length)
+    return { name: m.name, indent: m.indent, lead: raw.match(/^\s*/)[0] || ' ', body: raw.trim(), trail: raw.match(/\s*$/)[0] }
+  })
+  return { head: s.slice(0, marks[0].at), sections }
+}
+// The prompt again, with new text for some sections (bodies: { name: text }); the others as they were.
+export function joinSections({ head, sections }, bodies = {}) {
+  return (head + sections.map((x) => `${x.indent}${x.name}:${x.lead}${bodies[x.name] ?? x.body}${x.trail}`).join('')).trim()
+}
+// Line breaks back before section names a writer ran into the line before (only the names `names`).
+export function repairBreaks(text, names = SECTION_NAMES) {
+  if (!names.length) return String(text || '')
+  return String(text || '').replace(new RegExp(`([^\\n])[ \\t]*\\b(${names.join('|')})[ \\t]*:`, 'g'), '$1\n$2:')
+}
+// A writer's text for one section, cleaned: without its own name in front, and cut where it starts writing another
+// section. In a description whose [Shot N] labels each began a line, they begin a line again. '' when it's empty.
+function sectionText(text, name, original = '') {
+  let t = String(text ?? '').trim().replace(new RegExp(`^${name}[ \\t]*:\\s*`, 'i'), '')
+  const other = t.search(new RegExp(`\\b(${SECTION_NAMES.filter((n) => n !== name).join('|')})[ \\t]*:`))
+  if (other >= 0) t = t.slice(0, other)
+  t = t.trim()
+  if (/\n[ \t]*\[Shot \d+\]/.test(original)) t = t.replace(/[ \t]+(\[Shot \d+\])/g, '\n$1')
+  return t
+}
+// The new text of each section in names from one answer: its "sections" fields, or (a writer that sent the whole
+// prompt anyway) the sections found in its "prompt".
+function answerBodies(item, names) {
+  const fields = item?.sections && typeof item.sections === 'object' ? item.sections : null
+  const found = !fields && typeof item?.prompt === 'string' ? promptSections(repairBreaks(item.prompt, names)) : null
+  return Object.fromEntries(names.map((n) => [n, fields ? fields[n] : found?.sections.find((x) => x.name === n)?.body]))
+}
+// The prompt rebuilt from an answer: each section in names from the writer (cleaned), the rest and any it left
+// empty as they were.
+function rebuilt(parsed, item, names) {
+  const got = answerBodies(item, names)
+  const bodies = {}
+  for (const n of names) {
+    const t = sectionText(got[n], n, parsed.sections.find((x) => x.name === n)?.body)
+    if (t) bodies[n] = t
+  }
+  return joinSections(parsed, bodies)
+}
+// A description split at its [Shot N] labels: { start (the words before [Shot 1]), shots: [{ n, text }], sep (the
+// whitespace before each label) }, or null without labels (or with a label twice).
+const SHOT_AT = /\[Shot (\d+)\]/g
+export function descriptionShots(body) {
+  const b = String(body || '')
+  const marks = [...b.matchAll(SHOT_AT)].map((m) => ({ n: Number(m[1]), at: m.index, end: m.index + m[0].length }))
+  if (!marks.length || new Set(marks.map((m) => m.n)).size !== marks.length) return null
+  const shots = marks.map((m, i) => ({ n: m.n, text: b.slice(m.end, i + 1 < marks.length ? marks[i + 1].at : b.length).trim() }))
+  return { start: b.slice(0, marks[0].at).trim(), shots, sep: /\n[ \t]*\[Shot \d+\]/.test(b) ? '\n' : ' ' }
+}
+// One shot's new words, cleaned: without its own label in front, cut where it runs into the next shot or a section,
+// and with the original's cut time ("At 00:05.000,") in front when the writer left it out.
+function shotText(text, original) {
+  let t = String(text ?? '').trim().replace(/^\[Shot \d+\]\s*/, '')
+  const cut = t.search(new RegExp(`\\[Shot \\d+\\]|\\b(${SECTION_NAMES.join('|')})[ \\t]*:`))
+  if (cut >= 0) t = t.slice(0, cut)
+  t = t.trim()
+  const time = String(original).match(/^At \d{1,2}:\d{2}(?:\.\d+)?,?\s*/)?.[0]
+  if (t && time && !t.startsWith(time.trim().replace(/,$/, ''))) t = `${time.trim().endsWith(',') ? time.trim() : `${time.trim()},`} ${t}`
+  return t
+}
+const sectionsSchema = (names) => ({ type: 'object', properties: Object.fromEntries(names.map((n) => [n, { type: 'string' }])), required: names, additionalProperties: false })
+// The [Shot N] labels a prompt cuts on: in its description when it has sections (retention_analysis names shots too),
+// else anywhere in it.
+const DESCRIPTIONS = ['integrated_multimodal_description', 'detailed_description']
+function shotLabels(prompt) {
+  const s = promptSections(prompt)
+  const where = s ? s.sections.filter((x) => DESCRIPTIONS.includes(x.name)).map((x) => x.body).join('\n') : String(prompt)
+  return [...new Set(where.match(/\[Shot \d+\]/g) || [])]
+}
+const lostShotsOf = (before, after) => {
+  const now = new Set(shotLabels(after))
+  return shotLabels(before).filter((l) => !now.has(l))
+}
+const lostShots = (before, after) => lostShotsOf(before, after).length > 0
+
 // ---------- prompt tools ----------
 const KEEP = `Rules that always hold:
-- Keep the prompt's section names and order exactly (integrated_multimodal_description / detailed_description, overall_soundscape, non_diegetic_music, subject_definitions, summary, retention_analysis: whichever it has) and its [Shot N] labels and cut times.
+- Keep the prompt's [Shot N] labels and cut times.
 - Keep every spoken line inside <d>...</d> word for word, with its speaker and language tag.
 - Keep {char}, <Picture N>, <Video N>, <Audio N>, <Subject N> and <RefMod N> exactly as written.
 - MiniMax H3 has no negative prompt: every word is something it shows. Describe what is there, not what isn't.
@@ -141,19 +235,34 @@ export async function rewritePrompt(writer, { prompt, tool = 'note', note = '', 
   const t = tool === 'note' ? null : PROMPT_TOOLS[tool]
   if (!t && !note.trim()) throw new Error('Write the note first.')
   const task = t ? t.task : `The director gives this note: "${note.trim()}". Change the prompt so it does exactly what the note asks and nothing else. If the note is a question, answer it in reply and give the prompt back unchanged.`
-  const system = `You are a sharp, experienced director's collaborator who edits MiniMax H3 video prompts.\n${KEEP}\nAnswer as JSON: "prompt" is the whole new prompt, ready to render; "reply" is one or two sentences on what you changed (or your answer).`
   const user = [contextLines(context), `TASK: ${task}`, '', 'THE PROMPT:', text].filter((l) => l !== undefined).join('\n')
-  const out = await askWriter(writer, { system, user, schema: PROMPT_SCHEMA, cpu, temperature: 0.4 })
-  const next = String(out?.prompt || '').trim()
+  const parsed = promptSections(text)
+  const names = parsed ? parsed.sections.map((x) => x.name) : []
+  // a sectioned prompt: one field per section, put back together here; anything else as one prompt
+  const system = parsed
+    ? `You are a sharp, experienced director's collaborator who edits MiniMax H3 video prompts.\n${KEEP}\nThe prompt is in sections (${names.join(', ')}). Answer as JSON: "sections" has one field for each of those sections, holding that section's whole new text without its name (a section the task doesn't touch comes back as it was); "reply" is one or two sentences on what you changed (or your answer).`
+    : `You are a sharp, experienced director's collaborator who edits MiniMax H3 video prompts.\n${KEEP}\n- Keep the prompt's section names and order exactly, and only the sections it has.\nAnswer as JSON: "prompt" is the whole new prompt, ready to render; "reply" is one or two sentences on what you changed (or your answer).`
+  const schema = parsed ? { type: 'object', properties: { sections: sectionsSchema(names), reply: { type: 'string' } }, required: ['sections', 'reply'] } : PROMPT_SCHEMA
+  let out, next
+  // once more when the answer lost a [Shot N] label (the cuts would go)
+  for (let i = 0; i < 2; i++) {
+    out = await askWriter(writer, { system, user, schema, cpu, temperature: i ? 0.3 : 0.4 })
+    next = parsed ? (out?.sections || out?.prompt ? rebuilt(parsed, out, names) : '') : String(out?.prompt || '').trim()
+    if (next && !lostShots(text, next)) break
+  }
   if (!next) throw new Error('The writer gave nothing back. Try again.')
   return { prompt: next, reply: String(out?.reply || '').trim(), missing: dropped(text, next, context.keep) }
 }
-// Spoken lines and kept words in the old prompt that the new one lost.
+// Spoken lines, kept words, labels, [Shot N] labels and sections in the old prompt that the new one lost.
 export function dropped(before, after, keep = []) {
   const lines = (s) => [...String(s).matchAll(/<d>([\s\S]*?)<\/d>/g)].map((m) => m[1].trim())
   const lost = lines(before).filter((l) => !after.includes(l)).map((l) => `<d>${l}</d>`)
   for (const k of keep || []) if (k && before.includes(k) && !after.includes(k)) lost.push(k)
   for (const tag of String(before).match(/\{char\}|<(Picture|Video|Audio|Subject|RefMod) \d+>/g) || []) if (!after.includes(tag) && !lost.includes(tag)) lost.push(tag)
+  for (const shot of lostShotsOf(before, after)) lost.push(shot)
+  const sectionsOf = (s) => new Set([...String(s).matchAll(SECTION_AT)].map((m) => m[3]))
+  const had = sectionsOf(after)
+  for (const name of sectionsOf(before)) if (!had.has(name)) lost.push(`${name}:`)
   return lost
 }
 
@@ -163,10 +272,58 @@ const VARIANTS_SCHEMA = { type: 'object', properties: { variants: { type: 'array
 export async function promptVariants(writer, { prompt, context = {}, cpu = false }) {
   const text = String(prompt || '').trim()
   if (!text) throw new Error('Write or generate the prompt first.')
-  const system = `You write MiniMax H3 video prompts.\n${KEEP}\nAnswer as JSON: {"variants":[{"label":"2 to 4 words","prompt":"the whole prompt"}]} with exactly three variants.`
-  const user = [contextLines(context), 'TASK: Write three distinct versions of this prompt, each weighting the shot differently: one composition-forward, one light-forward, one motion-forward (or mood-forward when the shot barely moves). Same subject, action, spoken lines, place and continuity; different emphasis and language.', '', 'THE PROMPT:', text].join('\n')
-  const out = await askWriter(writer, { system, user, schema: VARIANTS_SCHEMA, cpu, temperature: 0.7 })
-  const list = (out?.variants || []).map((v) => ({ label: String(v.label || 'Variant').trim().slice(0, 40), prompt: String(v.prompt || '').trim() })).filter((v) => v.prompt)
+  const task = 'TASK: Write three distinct versions of this prompt, each weighting the shot differently: one composition-forward, one light-forward, one motion-forward (or mood-forward when the shot barely moves). Same subject, action, spoken lines, place and continuity; different emphasis and language.'
+  const user = [contextLines(context), task, '', 'THE PROMPT:', text].join('\n')
+  // a sectioned prompt: only the description and the soundscape are rewritten, and the variant is put back together
+  // here with the other sections as they are. A description with [Shot N] labels goes shot by shot (description:
+  // the words before [Shot 1]; shot_1, shot_2...), so every cut and its time stays where it was.
+  const parsed = promptSections(text)
+  const names = parsed ? parsed.sections.map((x) => x.name).filter((n) => VARIED.includes(n)) : []
+  const sectioned = names.length > 0
+  const desc = sectioned ? parsed.sections.find((x) => DESCRIPTIONS.includes(x.name)) : null
+  const split = desc ? descriptionShots(desc.body) : null
+  const fields = !sectioned ? [] : split ? [...(split.start ? ['description'] : []), ...split.shots.map((s) => `shot_${s.n}`), ...names.filter((n) => !DESCRIPTIONS.includes(n))] : names
+  const what = split
+    ? `Only the description and the sound are rewritten, as these fields: ${split.start ? '"description" (the words before the first shot), ' : ''}${split.shots.map((s) => `"shot_${s.n}" ([Shot ${s.n}]'s words, without the label, starting with its cut time when it has one)`).join(', ')}${names.includes('overall_soundscape') ? ', "overall_soundscape"' : ''}. Every shot keeps what happens in it, who is in it and its spoken lines word for word; only the camera, light and language change. The other sections stay as they are and aren't part of the answer.`
+    : `Only these sections of the prompt are rewritten: ${names.join(', ')}. The others stay as they are and aren't part of the answer.`
+  const system = sectioned
+    ? `You write MiniMax H3 video prompts.\n${KEEP}\n${what} Answer as JSON: {"variants":[{"label":"2 to 4 words","sections":{${fields.map((n) => `"${n}":"..."`).join(',')}}}]} with exactly three variants.`
+    : `You write MiniMax H3 video prompts.\n${KEEP}\n- Keep the prompt's section names and order exactly, and only the sections it has.\nAnswer as JSON: {"variants":[{"label":"2 to 4 words","prompt":"the whole prompt"}]} with exactly three variants.`
+  const schema = sectioned ? { type: 'object', properties: { variants: { type: 'array', minItems: 3, maxItems: 3, items: { type: 'object', properties: { label: { type: 'string' }, sections: sectionsSchema(fields) }, required: ['label', 'sections'] } } }, required: ['variants'] } : VARIANTS_SCHEMA
+  // one variant's prompt: shot by shot into the description, or section by section
+  const variantPrompt = (v) => {
+    if (!split) return rebuilt(parsed, v, names)
+    // a writer that sent the whole prompt anyway: its description's shots and its sound
+    let got = v.sections && typeof v.sections === 'object' ? v.sections : null
+    if (!got && typeof v.prompt === 'string') {
+      const whole = promptSections(repairBreaks(v.prompt, names))
+      const d = descriptionShots(whole?.sections.find((x) => DESCRIPTIONS.includes(x.name))?.body)
+      got = { description: d?.start, ...Object.fromEntries((d?.shots || []).map((s) => [`shot_${s.n}`, s.text])), overall_soundscape: whole?.sections.find((x) => x.name === 'overall_soundscape')?.body }
+    }
+    if (!got) return ''
+    // the whole description in one field instead of shot by shot
+    if (typeof got[desc.name] === 'string' && !split.shots.some((s) => typeof got[`shot_${s.n}`] === 'string')) {
+      const d = descriptionShots(sectionText(got[desc.name], desc.name))
+      got = { ...got, description: d?.start, ...Object.fromEntries((d?.shots || []).map((s) => [`shot_${s.n}`, s.text])) }
+    }
+    const start = split.start ? sectionText(got.description, desc.name) || split.start : ''
+    const shots = split.shots.map((s) => `[Shot ${s.n}] ${shotText(got[`shot_${s.n}`], s.text) || s.text}`)
+    const bodies = { [desc.name]: [start, ...shots].filter(Boolean).join(split.sep) }
+    for (const n of names.filter((x) => !DESCRIPTIONS.includes(x))) {
+      const t = sectionText(got[n], n)
+      if (t) bodies[n] = t
+    }
+    return joinSections(parsed, bodies)
+  }
+  let list = []
+  // once more when a variant lost a [Shot N] label or a spoken line
+  for (let i = 0; i < 2; i++) {
+    const out = await askWriter(writer, { system, user, schema, cpu, temperature: i ? 0.5 : 0.7 })
+    list = (out?.variants || [])
+      .map((v) => ({ label: String(v.label || 'Variant').trim().slice(0, 40), prompt: sectioned ? variantPrompt(v) : String(v.prompt || '').trim() }))
+      .filter((v) => v.prompt)
+    if (list.length && !list.some((v) => dropped(text, v.prompt, context.keep).length)) break
+  }
   if (!list.length) throw new Error('The writer gave no variants back. Try again.')
   return list.map((v) => ({ ...v, missing: dropped(text, v.prompt, context.keep) }))
 }
