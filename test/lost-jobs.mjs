@@ -104,6 +104,17 @@ try {
   const cloud = explainFailure(LOST_JOB, { where: 'cloud' })
   check('on a cloud GPU the explanation names the cloud machine', cloud.id === 'lost' && /cloud GPU/.test(cloud.title) && /cloud machine/.test(cloud.why))
   check('no em dashes in the words', !/—/.test(LOST_JOB + cloud.title + cloud.why + explainFailure(LOST_JOB).why))
+  // the startup scan: unfinished jobs from the last two weeks, newest first; finished and old ones left alone
+  {
+    const dir = path.join(dataDir, 'jobs')
+    fs.mkdirSync(dir, { recursive: true })
+    const day = 864e5, now = Date.parse('2026-12-31T00:00:00Z')
+    const put = (id, status, ago) => fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, status, createdAt: new Date(now - ago * day).toISOString() }))
+    for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f))
+    put('q1', 'queued', 1), put('r1', 'running', 0.5), put('s1', 'success', 0.2), put('e1', 'error', 0.2), put('old', 'queued', 30)
+    check('the startup scan finds unfinished recent jobs, newest first', JSON.stringify(studio.unfinishedJobs({ now })) === JSON.stringify(['r1', 'q1']), JSON.stringify(studio.unfinishedJobs({ now })))
+    check('the startup scan stops at max', studio.unfinishedJobs({ now, max: 1 }).length === 1)
+  }
 } finally {
   server.close()
   fs.rmSync(dataDir, { recursive: true, force: true })

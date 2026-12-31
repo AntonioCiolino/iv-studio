@@ -20,16 +20,22 @@ export const CONTACT_SHEET_CLASSES = ['H3ContactSheet', 'H3ContactSheetDecode']
 const MODEL = { unet: 'minimax_h3_ref2va_pruned_int8_convrot.safetensors', clip: 'qwen3vl_32b_minimax_h3_int4_convrot.safetensors', vae: 'minimax_h3_video_vae_int8_convrot.safetensors' }
 export const SIZES = [512, 768, 1024]
 // What the LoRA was trained on: the camera orbiting a subject that starts facing it.
+// The LoRA only orbits one way (clockwise), so one sheet only ever shows one side of the head. turn 'anticlockwise'
+// mirrors the picture on the way in and the views on the way out (ComfyUI's core ImageFlip): the camera then goes round
+// the other side, and an asymmetric look (hair swept to one side, a scar, a sword on one hip) stays on its own side.
+export const TURNS = ['clockwise', 'anticlockwise']
+const MIRROR = 'y-axis: horizontally'
 export const turnaroundPrompt = ({ studio = false } = {}) => `the camera orbits the subject of <Picture 1> ninety degrees clockwise${studio ? ', neutral studio background, constant lighting' : ''}`
 
-export function turnaroundGraph({ ref, lora, size = 512, seed = 42, strength = 1, studio = false, prefix }) {
-  return {
+export function turnaroundGraph({ ref, lora, size = 512, seed = 42, strength = 1, studio = false, prefix, turn = 'clockwise' }) {
+  const flip = turn === 'anticlockwise'
+  const g = {
     unet: { class_type: 'UNETLoader', inputs: { unet_name: MODEL.unet, weight_dtype: 'default' } },
     lora: { class_type: 'LoraLoaderModelOnly', inputs: { model: ['unet', 0], lora_name: lora, strength_model: strength } },
     clip: { class_type: 'CLIPLoader', inputs: { clip_name: MODEL.clip, type: 'minimax', device: 'default' } },
     vae: { class_type: 'VAELoader', inputs: { vae_name: MODEL.vae } },
     ref: { class_type: 'LoadImage', inputs: { image: ref } },
-    sheet: { class_type: 'H3ContactSheet', inputs: { clip: ['clip', 0], vae: ['vae', 0], prompt: turnaroundPrompt({ studio }), ref_image: ['ref', 0], size } },
+    sheet: { class_type: 'H3ContactSheet', inputs: { clip: ['clip', 0], vae: ['vae', 0], prompt: turnaroundPrompt({ studio }), ref_image: [flip ? 'refFlip' : 'ref', 0], size } },
     guider: { class_type: 'BasicGuider', inputs: { model: ['lora', 0], conditioning: ['sheet', 0] } },
     sigmas: { class_type: 'BasicScheduler', inputs: { model: ['lora', 0], scheduler: 'simple', steps: 28, denoise: 1 } },
     sampler: { class_type: 'KSamplerSelect', inputs: { sampler_name: 'res_multistep' } },
@@ -40,6 +46,15 @@ export function turnaroundGraph({ ref, lora, size = 512, seed = 42, strength = 1
     s1views: { class_type: 'SaveImage', inputs: { images: ['decode', 0], filename_prefix: `${prefix}_view` } },
     s2strip: { class_type: 'SaveImage', inputs: { images: ['decode', 1], filename_prefix: `${prefix}_strip` } }
   }
+  if (flip) {
+    g.refFlip = { class_type: 'ImageFlip', inputs: { image: ['ref', 0], flip_method: MIRROR } }
+    g.viewsFlip = { class_type: 'ImageFlip', inputs: { image: ['decode', 0], flip_method: MIRROR } }
+    // the strip is mirrored whole, so its views read right to left
+    g.stripFlip = { class_type: 'ImageFlip', inputs: { image: ['decode', 1], flip_method: MIRROR } }
+    g.s1views.inputs.images = ['viewsFlip', 0]
+    g.s2strip.inputs.images = ['stripFlip', 0]
+  }
+  return g
 }
 
 // What's missing before a sheet can be made: the nodes, the LoRA (its path as ComfyUI lists it, when found).
@@ -47,7 +62,7 @@ export function turnaroundReady(info = {}) {
   const loras = info.LoraLoaderModelOnly?.input?.required?.lora_name?.[0] || info.LoraLoaderModelOnly?.input?.required?.lora_name?.[1]?.options || []
   const lora = loras.find((n) => n.split(/[\\/]/).pop() === TURNAROUND_LORA.match) || null
   const nodes = CONTACT_SHEET_CLASSES.every((c) => info[c])
-  return { nodes, lora, ready: nodes && !!lora }
+  return { nodes, lora, ready: nodes && !!lora, otherWay: !!info.ImageFlip }
 }
 
 export class Turnarounds {
@@ -82,7 +97,7 @@ export class Turnarounds {
     return true
   }
   // characterId (its face picture) or picture; size per view (512 takes about a minute on a 4090)
-  async make({ characterId = null, picture = null, size = 512, seed = Math.floor(Math.random() * 1e9), strength = DEFAULT_STRENGTH, studioBackground = false }) {
+  async make({ characterId = null, picture = null, size = 512, seed = Math.floor(Math.random() * 1e9), strength = DEFAULT_STRENGTH, studioBackground = false, turn = 'clockwise' }) {
     const st = this.studio()
     notOnIvCloud(st.comfy, 'Turnaround sheets', { plural: true })
     if (st.comfy.hosted) throw new Error('Turnaround sheets run on this PC’s ComfyUI or your own cloud (RunPod, Modal).')
@@ -91,12 +106,14 @@ export class Turnarounds {
     const ref = picture || (ch && st.facePicture(ch, st.resourcesDir))
     if (!ref || !fs.existsSync(ref)) throw new Error(ch ? `${ch.name} has no face picture yet. Add one first.` : 'Pick a picture of the character.')
     if (!SIZES.includes(size)) throw new Error(`Size is ${SIZES.join(', ')} pixels a view.`)
+    if (!TURNS.includes(turn)) throw new Error(`Turn is ${TURNS.join(' or ')}.`)
     const ready = turnaroundReady(await st.comfy.objectInfo().catch(() => ({})))
     if (!ready.nodes) throw new Error('Turnaround sheets need the H3 Contact Sheet node pack. Install it from Settings → Setup, then restart ComfyUI.')
+    if (turn === 'anticlockwise' && !ready.otherWay) throw new Error('Turning the other way needs ComfyUI’s Flip Image node. Update ComfyUI.')
     if (!ready.lora) throw new Error(`Turnaround sheets need the Turnaround LoRA (${Math.round(TURNAROUND_LORA.size / 1e6)} MB). Download it from LoRAs → Recommended.`)
     const id = `ta${Date.now().toString(36)}`
-    const graph = turnaroundGraph({ ref: await st.comfy.upload(ref, 'iv_studio/turnaround'), lora: ready.lora, size, seed, strength, studio: studioBackground, prefix: `iv_studio/turnaround/${id}` })
-    const job = await st.submitGraph({ kind: 'turnaround', graph, name: `Turnaround${ch ? ` of ${ch.name}` : ''}`, plan: { images: true, turnaround: { characterId, size, seed, strength } } })
+    const graph = turnaroundGraph({ ref: await st.comfy.upload(ref, 'iv_studio/turnaround'), lora: ready.lora, size, seed, strength, studio: studioBackground, prefix: `iv_studio/turnaround/${id}`, turn })
+    const job = await st.submitGraph({ kind: 'turnaround', graph, name: `Turnaround${ch ? ` of ${ch.name}` : ''}${turn === 'anticlockwise' ? ' (other way)' : ''}`, plan: { images: true, turnaround: { characterId, size, seed, strength, turn } } })
     let j = job
     for (const end = Date.now() + 20 * 60e3; Date.now() < end; await new Promise((r) => setTimeout(r, 3000))) {
       j = await st.refreshJob(job.id)
@@ -117,7 +134,7 @@ export class Turnarounds {
     const strip = copies.find((f) => /_strip/.test(path.basename(f))) || null
     const views = copies.filter((f) => f !== strip)
     if (views.length < 5) throw new Error(`The sheet came back with ${views.length} views instead of 5.`)
-    const sheet = { id, characterId, name: ch?.name || path.basename(ref), ref, size, seed, strength, studioBackground, views, strip, jobId: j.id, at: new Date().toISOString() }
+    const sheet = { id, characterId, name: ch?.name || path.basename(ref), ref, size, seed, strength, studioBackground, turn, views, strip, jobId: j.id, at: new Date().toISOString() }
     fs.writeFileSync(this.file(id), JSON.stringify(sheet, null, 2))
     return sheet
   }

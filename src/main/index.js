@@ -1782,6 +1782,14 @@ app.whenReady().then(() => {
   } catch {}
   // a film whose director was on when the app closed carries on (agentic phase 3)
   setTimeout(() => productions.resumeDirectors(), 15000)
+  // jobs left unfinished in the records (an agent's renders, or ones running when the app closed): watch them again,
+  // so finished ones show up and lost ones say so
+  setTimeout(() => {
+    try {
+      for (const id of studio.unfinishedJobs()) pending.add(id)
+    } catch {}
+    pump()
+  }, 8000)
   ivWorkspace = workspaceHost({appId:'studio',dataDir:DATA,disabled:INCOGNITO,receive:(h,w)=>receiveStudio(h,w,productions)})
   ivWorkspace.capture(pendingWorkspaceArgs);ivWorkspace.ready()
   handle('workspace:call',(method,args)=>{if(!Object.hasOwn(ivWorkspace.api,method))throw Error('Unknown workspace action.');return ivWorkspace.api[method](args||{})})

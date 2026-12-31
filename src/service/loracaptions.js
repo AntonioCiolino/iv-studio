@@ -44,6 +44,8 @@ export const captionStart = (t) => (t.kind === 'style' || !String(t.who || '').t
 // woman", "a man in his 60s"). Face, hair, eyes or skin in it ends up in all the captions: the LoRA then learns those
 // words, and the trigger word gets less of the face. Returns the reason in plain words, or '' when it reads fine.
 const FACE_WORDS = /\b(hair|eyes?|eyebrows?|lashes|freckles?|skin|complexion|face|nose|lips?|mouth|jaw|cheeks?|chin|dimples?|blonde?|brunette|redhead|ginger|auburn|tanned|pale)\b/i
+// words that say what kind of person Who is: without one, Who is only a name or a job
+const PERSON_KIND = /\b(wom[ae]n|m[ae]n|girls?|boys?|lad(?:y|ies)|guys?|gentlem[ae]n|person|people|adults?|teen(?:ager)?s?|child(?:ren)?|kids?|female|male|non-?binary|androgynous)\b/i
 export function whoProblem(who, faceText = '') {
   const w = String(who || '').trim()
   if (!w) return ''
@@ -51,8 +53,10 @@ export function whoProblem(who, faceText = '') {
   const long = (x) => new Set(String(x).toLowerCase().match(/[a-z]{4,}/g) || [])
   const face = long(faceText)
   const shared = [...long(w)].filter((x) => face.has(x)).length
-  if (!FACE_WORDS.test(w) && words.length <= 10 && shared < 3) return ''
-  return 'Who goes in front of every caption, so keep it to what kind of person this is, like “a young woman”. Hair, eyes, freckles or skin written here are learned as words, and the trigger word then carries less of the face. The face belongs in the Face box below.'
+  if (FACE_WORDS.test(w) || words.length > 10 || shared >= 3) return 'Who goes in front of every caption, so keep it to what kind of person this is, like “a young woman”. Hair, eyes, freckles or skin written here are learned as words, and the trigger word then carries less of the face. The face belongs in the Face box below.'
+  // a name or a job alone ("Khaos Doll", "Stage Performer.") leaves the model to guess what kind of person this is
+  if (!PERSON_KIND.test(w)) return 'Who should say what kind of person this is, like “a young woman” or “an older man”. A name or a job on its own doesn’t tell the model who they are, so it guesses, and the trained look can drift.'
+  return ''
 }
 
 // A writer's answer made into a training caption: no preamble, no long dashes, for a character nothing about the

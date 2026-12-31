@@ -2766,6 +2766,22 @@ export class Studio {
 
   // ---------- jobs ----------
   jobFile = (id) => path.join(this.dataDir, 'jobs', `${id}.json`)
+  // Jobs still marked queued or running from the last `days` (newest first, at most `max`): the window only follows the
+  // jobs it started itself, so one started by an agent (MCP), or left running when the app closed, is checked again at
+  // startup and picked up when it has finished.
+  unfinishedJobs({ days = 14, max = 200, now = Date.now() } = {}) {
+    const dir = path.join(this.dataDir, 'jobs')
+    if (!fs.existsSync(dir)) return []
+    const since = now - days * 864e5
+    return fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith('.json'))
+      .map((f) => readJson(path.join(dir, f), null))
+      .filter((j) => j?.id && !['success', 'error', 'cancelled'].includes(j.status) && Date.parse(j.createdAt || 0) >= since)
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      .slice(0, max)
+      .map((j) => j.id)
+  }
 
   getJob(id, { refresh = true } = {}) {
     const job = readJson(this.jobFile(id), null)

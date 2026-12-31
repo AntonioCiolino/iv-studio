@@ -715,7 +715,8 @@ export function CharacterTrainer({ trainingId, notify, go, setCharacters, setup 
 }
 
 function stepOf(t) {
-  if (t.characterId || t.styleLora || t.train?.state === 'done') return 'pick'
+  // characterId alone isn't a pick: a training can belong to a character from the start (pictures it already has)
+  if ((t.characterId && t.chosenEpoch != null) || t.styleLora || t.train?.state === 'done') return 'pick'
   if (t.train) return 'train'
   if (t.kind === 'style') return 'design'
   if (designDone(t)) return 'clips'
@@ -1913,6 +1914,7 @@ function Turnaround({ c, face, notify, go }) {
   const [st, setSt] = useState(null)
   const [sheets, setSheets] = useState([])
   const [size, setSize] = useState(512)
+  const [turn, setTurn] = useState('clockwise')
   const [making, setMaking] = useState(false)
   const [getting, setGetting] = useState(null)
   const load = () => {
@@ -1927,10 +1929,10 @@ function Turnaround({ c, face, notify, go }) {
       if (u.status === 'done') (setGetting(null), load())
     })
   }, [c.id])
-  async function make() {
+  async function make(way = turn) {
     setMaking(true)
     try {
-      const sheet = await window.ivstudio.turnaround.make({ characterId: c.id, size })
+      const sheet = await window.ivstudio.turnaround.make({ characterId: c.id, size, turn: way })
       setSheets((list) => [sheet, ...list])
     } catch (err) {
       notify?.(err.message)
@@ -1974,7 +1976,19 @@ function Turnaround({ c, face, notify, go }) {
               </button>
             ))}
           </div>
-          <button className="btn btn-small btn-primary" disabled={making} onClick={make}>
+          {st.otherWay && (
+            <div className="segmented" role="group" aria-label="Which way the camera turns">
+              {[
+                ['clockwise', 'One side', 'The camera goes round clockwise'],
+                ['anticlockwise', 'Other side', 'The camera goes round the other way: the picture is mirrored in and the views out, so hair swept to one side stays on its side']
+              ].map(([x, label, tip]) => (
+                <button key={x} className={turn === x ? 'on' : ''} onClick={() => setTurn(x)} title={tip}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          <button className="btn btn-small btn-primary" disabled={making} onClick={() => make()}>
             {making ? 'Making the sheet…' : sheets.length ? 'Make another' : 'Make a turnaround sheet'}
           </button>
         </div>
@@ -1987,7 +2001,7 @@ function Turnaround({ c, face, notify, go }) {
             ))}
           </div>
           <figcaption className="small dim">
-            {latest.size} px a view · seed {latest.seed} ·{' '}
+            {latest.size} px a view · {latest.turn === 'anticlockwise' ? 'other side' : 'one side'} · seed {latest.seed} ·{' '}
             <button className="link-btn small" onClick={() => window.ivstudio.files.reveal(latest.strip || latest.views[0])}>
               Show files
             </button>{' '}
@@ -1998,6 +2012,14 @@ function Turnaround({ c, face, notify, go }) {
             {sheets.length > 1 && ` · ${sheets.length - 1} older`}
             <br />
             Each sheet is different. If the camera tilts instead of turning around, make another.
+            {st?.otherWay && !sheets.some((x) => (x.turn || 'clockwise') !== (latest.turn || 'clockwise')) && (
+              <>
+                {' '}A sheet only shows one side of the head.{' '}
+                <button className="link-btn small" disabled={making} onClick={() => make((latest.turn || 'clockwise') === 'clockwise' ? 'anticlockwise' : 'clockwise')}>
+                  Make the other side
+                </button>
+              </>
+            )}
           </figcaption>
         </figure>
       )}

@@ -17,6 +17,10 @@ ok('a long Who, or one that repeats the Face text, is flagged', () => {
   assert.ok(whoProblem('a woman who is walking through the city every morning to get to her job at the bakery'))
   assert.ok(whoProblem('a quiet sturdy stoic traveller', 'sturdy stoic quiet traveller'))
 })
+ok('a name or a job alone is flagged as not saying what kind of person', () => {
+  for (const w of ['Khaos Doll', 'Stage Performer.', 'a quiet traveller']) assert.match(whoProblem(w), /what kind of person/, w)
+  for (const w of ['a young person', 'an androgynous adult', 'a stage performer, a woman in her 20s']) assert.equal(whoProblem(w), '', w)
+})
 ok('the caption start is the trigger, then Who', () => {
   assert.equal(captionStart({ kind: 'character', trigger: 'gINGLAZE', who: ' a young woman ' }), 'gINGLAZE, a young woman')
   assert.equal(captionStart({ kind: 'character', trigger: 'gINGLAZE', who: '' }), 'gINGLAZE')

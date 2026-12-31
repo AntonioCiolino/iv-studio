@@ -1776,7 +1776,9 @@ export class Trainings {
       t.chosenEpoch = epoch
       return this.write(t)
     }
-    const charId = slug(t.name).replace(/_/g, '-')
+    // the character this training already belongs to, when it still exists (one merged or renamed in Characters keeps
+    // its id); otherwise one named after the training
+    const charId = t.characterId && this.studio.characters().some((x) => x.id === t.characterId) ? t.characterId : slug(t.name).replace(/_/g, '-')
     const picture = t.face?.file ? await this.studio.localCopy(t.face.file, path.join(this.folder(id), 'stills')).catch(() => null) : null
     const old = this.studio.characters().find((x) => x.id === charId)
     // the voice the clips were made with becomes the character's voice (Audio > Voices), once

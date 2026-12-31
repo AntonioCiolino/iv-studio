@@ -4,7 +4,7 @@ import { shotName } from '../src/service/studio.js'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Productions, animaticPlan, asFirstFrame, beatOf, facePrompt, heading, isOutside, keepLines, oneTake, placePicture, placePrompt, sceneParts, scriptText, shotSchemaFor, sketchPrompt, spokenWords, withLine, withRoom, withSilence, wordMatch } from '../src/service/productions.js'
+import { Productions, recastShots, animaticPlan, asFirstFrame, beatOf, facePrompt, heading, isOutside, keepLines, oneTake, placePicture, placePrompt, sceneParts, scriptText, shotSchemaFor, sketchPrompt, spokenWords, withLine, withRoom, withSilence, wordMatch } from '../src/service/productions.js'
 import { parseScript } from '../src/service/screenplay.js'
 
 let n = 0
@@ -435,4 +435,10 @@ await (async (name, fn) => (await fn(), n++, console.log('ok  ' + name)))('an LT
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+await (async (name, fn) => (await fn(), n++, console.log('ok  ' + name)))('recasting a role moves its shots to the new character, and only that role', async () => {
+  const p = { cast: [{ as: 'Aleria', characterId: 'new' }, { as: 'Bram', characterId: 'b' }], scenes: [{ shots: [{ character: 'old' }, { character: 'b' }] }, { shots: [{ character: 'old' }, {}] }] }
+  assert.equal(recastShots(p, new Map([['aleria', 'old'], ['bram', 'b']])), 2)
+  assert.deepEqual(p.scenes.flatMap((sc) => sc.shots.map((sh) => sh.character)), ['new', 'b', 'new', undefined])
+  assert.equal(recastShots(p, new Map([['aleria', 'new']])), 0)
+})
 console.log(`${n} checks passed`)

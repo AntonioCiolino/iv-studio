@@ -82,9 +82,9 @@ await ok('the turnaround graph follows the Contact Sheet example: ref2va, the Lo
 })
 await ok('ready only with both the nodes and the LoRA', () => {
   const info = (names, nodes) => ({ LoraLoaderModelOnly: { input: { required: { lora_name: [names] } } }, ...(nodes ? { H3ContactSheet: {}, H3ContactSheetDecode: {} } : {}) })
-  assert.deepEqual(turnaroundReady(info([], false)), { nodes: false, lora: null, ready: false })
+  assert.deepEqual(turnaroundReady(info([], false)), { nodes: false, lora: null, ready: false, otherWay: false })
   assert.equal(turnaroundReady(info([`x/${TURNAROUND_LORA.match}`], false)).ready, false)
-  assert.deepEqual(turnaroundReady(info([`x/${TURNAROUND_LORA.match}`], true)), { nodes: true, lora: `x/${TURNAROUND_LORA.match}`, ready: true })
+  assert.deepEqual(turnaroundReady(info([`x/${TURNAROUND_LORA.match}`], true)), { nodes: true, lora: `x/${TURNAROUND_LORA.match}`, ready: true, otherWay: false })
 })
 await ok('a sheet: the face picture goes in, five views and a strip come back into the data folder', async () => {
   const out = path.join(root, 'comfy-out')
@@ -118,6 +118,43 @@ await ok('a sheet: the face picture goes in, five views and a strip come back in
   await assert.rejects(() => t.make({ characterId: 'tess', size: 333 }), /Size is/)
   studio.comfy.objectInfo = async () => ({})
   await assert.rejects(() => t.make({ characterId: 'tess' }), /Contact Sheet node pack/)
+})
+await ok('turning the other way mirrors the picture in and the views out, so one-sided looks stay on their side', async () => {
+  const g = turnaroundGraph({ ref: 'a', lora: 'b', prefix: 'p', turn: 'anticlockwise' })
+  assert.equal(g.refFlip.class_type, 'ImageFlip')
+  assert.equal(g.refFlip.inputs.flip_method, 'y-axis: horizontally')
+  assert.deepEqual(g.sheet.inputs.ref_image, ['refFlip', 0])
+  assert.deepEqual(g.viewsFlip.inputs.image, ['decode', 0])
+  assert.deepEqual(g.s1views.inputs.images, ['viewsFlip', 0])
+  assert.deepEqual(g.s2strip.inputs.images, ['stripFlip', 0])
+  assert.match(g.sheet.inputs.prompt, /clockwise/) // the LoRA's own wording: only the pictures are mirrored
+  const plain = turnaroundGraph({ ref: 'a', lora: 'b', prefix: 'p' })
+  assert.equal(plain.refFlip, undefined)
+  assert.deepEqual(plain.sheet.inputs.ref_image, ['ref', 0])
+  assert.deepEqual(plain.s1views.inputs.images, ['decode', 0])
+  const root2 = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-turn-'))
+  const face = path.join(root2, 'f.png'); fs.writeFileSync(face, 'png')
+  const files = ['t_view_00001_.png', 't_view_00002_.png', 't_view_00003_.png', 't_view_00004_.png', 't_view_00005_.png', 't_strip_00001_.png'].map((f) => (fs.writeFileSync(path.join(root2, f), f), path.join(root2, f)))
+  let sent = null
+  const lora = [`MiniMax H3/Recommended/${TURNAROUND_LORA.match}`]
+  const st = {
+    comfy: { hosted: false, objectInfo: async () => ({ H3ContactSheet: {}, H3ContactSheetDecode: {}, ImageFlip: {}, LoraLoaderModelOnly: { input: { required: { lora_name: [lora] } } } }), upload: async () => 'f.png [input]' },
+    characters: () => [],
+    submitGraph: async (j) => ((sent = j), { id: 'j' }),
+    refreshJob: async () => ({ id: 'j', status: 'success', outputs: files.map((p) => ({ kind: 'image', path: p })) }),
+    localCopy: async (o) => o.path
+  }
+  const t = new Turnarounds({ dataDir: root2, studio: () => st })
+  const sheet = await t.make({ picture: face, turn: 'anticlockwise' })
+  assert.equal(sheet.turn, 'anticlockwise')
+  assert.equal(sent.plan.turnaround.turn, 'anticlockwise')
+  assert.ok(sent.graph.refFlip)
+  assert.match(sent.name, /other way/)
+  assert.equal((await t.make({ picture: face })).turn, 'clockwise')
+  await assert.rejects(() => t.make({ picture: face, turn: 'sideways' }), /Turn is/)
+  st.comfy.objectInfo = async () => ({ H3ContactSheet: {}, H3ContactSheetDecode: {}, LoraLoaderModelOnly: { input: { required: { lora_name: [lora] } } } })
+  await assert.rejects(() => t.make({ picture: face, turn: 'anticlockwise' }), /Flip Image/)
+  fs.rmSync(root2, { recursive: true, force: true })
 })
 fs.rmSync(root, { recursive: true, force: true })
 console.log(`${n} checks passed`)

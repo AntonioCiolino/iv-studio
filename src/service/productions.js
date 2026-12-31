@@ -723,6 +723,21 @@ export function animaticPlan(scenes) {
   )
 }
 
+// A role played by another character: each shot naming the old one names the new one (its look, LoRA and voice then
+// come from the new character). oldPlayers: first name of the role -> the characterId that played it before.
+export function recastShots(p, oldPlayers) {
+  const swap = new Map()
+  for (const c of p.cast || []) {
+    const was = oldPlayers.get(first(c.as))
+    if (c.characterId && was && was !== c.characterId) swap.set(was, c.characterId)
+  }
+  if (!swap.size) return 0
+  let n = 0
+  for (const sc of p.scenes || [])
+    for (const sh of sc.shots || [])
+      if (swap.has(sh.character)) (sh.character = swap.get(sh.character)), n++
+  return n
+}
 export class Productions {
   // studio: () => the current Studio. voices: () => the voice engine (or null). images: () => Images (sketches).
   // edits: Edits. localCopy(file): an output as a file on this PC. onChange(id): a production changed
@@ -825,7 +840,10 @@ export class Productions {
     const oldOutfits = new Map((p.cast || []).map((c) => [first(c.as), String(c.outfit || '').trim()]))
     const oldAngles = new Map((p.locations || []).map((l) => [l.id, l.angles || []]))
     const oldVoices = new Map((p.cast || []).filter((c) => !c.characterId && c.voice).map((c) => [first(c.as), c.voice]))
+    const oldPlayers = new Map((p.cast || []).filter((c) => c.characterId).map((c) => [first(c.as), c.characterId]))
     for (const k of ['name', 'logline', 'aspect', 'targetSeconds', 'look', 'cast', 'locations', 'props', 'step']) if (patch[k] !== undefined) p[k] = patch[k]
+    // a role recast (the same "as", another character): the shots that named the old one now name the new one
+    if (patch.cast !== undefined) recastShots(p, oldPlayers)
     // an empty project picks its kind once: a short film or a commercial (its files and name stay)
     if (patch.kind !== undefined && patch.kind !== p.kind) {
       if (p.kind !== 'open') throw new Error('Only an empty project can pick a kind.')
