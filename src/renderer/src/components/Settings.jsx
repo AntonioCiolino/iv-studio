@@ -647,7 +647,7 @@ function ComfyCard({ n, settings, setSettings, notify, recheck, comfyUp, comfyBu
             <div className="set-inline grow">
               <input
                 value={sshHost}
-                placeholder="pc1080"
+                placeholder="my-pc"
                 spellCheck={false}
                 onChange={(e) => setSshHost(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && sshHost.trim() !== (settings.comfySshHost || '') && set({ comfySshHost: sshHost.trim() })}
