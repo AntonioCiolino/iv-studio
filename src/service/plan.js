@@ -156,7 +156,20 @@ export function planPreviews(request, characters) {
   if (r.character !== 'none' && !character) errors.push(`Unknown character "${r.character}".`)
   // a RefMod character (refmods.js) is RefMod 1, ahead of any RefMods picked for the shot; a LoRA character loads its LoRA
   const refChar = character && !character.lora && character.refmod ? character : null
-  const refmods = refChar ? [{ name: refChar.refmod, strength: refChar.strength ?? 1, copies: 1 }, ...r.refmods.filter((m) => m.name !== refChar.refmod)] : r.refmods
+  const refmods = refChar ? [{ name: refChar.refmod, strength: refChar.strength ?? 1, copies: 1 }, ...r.refmods.filter((m) => m.name !== refChar.refmod)] : [...r.refmods]
+  // Keep manually selected slots in order. Associate each supporting
+  // character with its actual slot after the lead and any manual choices.
+  const bindings = []
+  if (!r.castLoras && Array.isArray(r.castRefs)) {
+    for (const id of new Set(r.castRefs)) {
+      const actor = characters.find(c=>c.id===id)
+      if (!actor?.refmod || actor.lora || actor.id === r.character) continue
+      let slot = refmods.findIndex(m=>m.name === actor.refmod)
+      if (slot < 0) slot = refmods.push({ name:actor.refmod, strength:actor.strength ?? 1, copies:1 })-1
+      bindings.push(actor.name+' uses <RefMod '+(slot+1)+'>.')
+    }
+  }
+  if (bindings.length && refChar) bindings.unshift(refChar.name+' uses <RefMod 1>.')
   const pictures = r.media.filter((m) => m.kind === 'picture')
   const videos = r.media.filter((m) => m.kind === 'video')
   // keyframes: { positions } (Keyframes, one take): 2 to 6 pictures anchored at those frames by H3 Multishot's H3Keyframes
@@ -187,7 +200,7 @@ export function planPreviews(request, characters) {
   const cast = r.castLoras ? h3CastPatch(r.castLoras) : null
 
   const values = {
-    '87': r.prompt,
+    '87': bindings.length ? bindings.join(' ')+'\n'+r.prompt : r.prompt,
     '501.aspect_ratio': ASPECTS[r.aspect],
     '501.megapixels': r.megapixels,
     '82': r.seconds,

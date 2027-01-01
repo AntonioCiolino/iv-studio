@@ -295,6 +295,13 @@ try {
     state = fresh()
   })
 
+  await ok('an unreadable queue cannot be treated as idle', async () => {
+    state.comfyQueue = {}
+    await assert.rejects(ensureIdle(comfy), /verify the ComfyUI queue/)
+    assert.ok(!state.calls.includes('POST /snapshot/save'))
+    state = fresh()
+  })
+
   await ok('update refuses while Manager is busy', async () => {
     state.managerBusy = true
     await assert.rejects(ensureIdle(comfy), (e) => e.code === 'busy')

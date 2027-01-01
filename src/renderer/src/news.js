@@ -2,6 +2,19 @@
 // version's once, until it's dismissed; Settings → Updates lists the last few versions'.
 export const NEWS = [
   {
+    version: '1.3.3',
+    items: [
+      { text: 'Library opens pictures and videos in a full-window viewer. You can permanently delete a file there after confirming. This skips the Recycle Bin.' },
+      { text: 'Save locations with several views and reuse them across films and music videos. Pick cast and locations per scene, compare batches of takes and switch back to an earlier finish.' },
+      { text: 'Give each person their own LoRA in the same shot with Krea 2 or H3. Moss support is experimental. You can also opt in to using a character’s voice reference for H3 dialogue.' },
+      { text: 'Start a character from photos, check the set for duplicates, blur and missing angles, and create extra views with a local model.' },
+      { text: 'Supported local launches now adjust memory use to available RAM and GPU memory. You can turn either setting off under Settings → ComfyUI.' },
+      { text: 'H3 shows moving previews on supported setups and keeps each take with its own preview. A delayed finish can be checked again without starting another render.' },
+      { text: 'Review clips before clearing space. You can keep individual takes and remove unneeded checkpoints from completed local training.' },
+      { text: 'Studio checks for running and waiting jobs before restarting ComfyUI. If the queue can’t be verified, a normal restart or update stops.' }
+    ]
+  },
+  {
     version: '1.3.2',
     items: [
       { text: 'Updates no longer delete files kept in the folder IV Studio is installed in. The installer sets yours aside and puts them back, and uninstalling leaves them too.' },

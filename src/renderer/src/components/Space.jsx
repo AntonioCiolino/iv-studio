@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import Stage from './Stage'
+import { fileUrl } from './edit/model'
 import { SettingsTabs } from './Settings'
 import { SetCard, SetField, SetPath, Pill } from './SettingsKit'
 import { ask } from './Confirm'
@@ -47,6 +48,10 @@ function SizeRow({ label, sub, bytes, max, count, children }) {
 
 // One clean-up's exact list, then the one button that moves it to the Recycle Bin.
 function Review({ plan, busy, onClear, onClose }) {
+  const [video, show] = useState(null)
+  const [kept, keep] = useState([])
+  const [limit, more] = useState(LIST_SHOWN)
+  const chosen = plan?.items.filter(i=>!kept.includes(i.key)) || []
   if (!plan) return <p className="small dim space-review-wait">Listing what would go…</p>
   if (!plan.count)
     return (
@@ -62,8 +67,10 @@ function Review({ plan, busy, onClear, onClose }) {
   return (
     <div className="space-review">
       <p className="small">
-        These {files(plan.count)} ({size(plan.bytes)}) would go to the Recycle Bin. Nothing else is touched.
+        {files(chosen.length)} ({size(chosen.reduce((n,i)=>n+i.size,0))}) selected for the Recycle Bin. Uncheck files to keep them.
       </p>
+      {video?.path && <video key={video.path} style={{width:'100%',maxHeight:260}} src={fileUrl(video.path)} controls autoPlay onError={()=>show({error:'This preview could not play.'})}/>}
+      {video?.error && <p role="alert">{video.error}</p>}
       <div className="space-list" role="region" aria-label="Files that would go" tabIndex={0}>
         <table>
           <thead>
@@ -75,9 +82,14 @@ function Review({ plan, busy, onClear, onClose }) {
             </tr>
           </thead>
           <tbody>
-            {plan.items.slice(0, LIST_SHOWN).map((i) => (
+            {plan.items.slice(0, limit).map((i) => (
               <tr key={i.key} title={i.where}>
-                <td className="mono">{i.name}</td>
+                <td className="mono"><input type="checkbox" checked={!kept.includes(i.key)} aria-label={'Move '+i.name} onChange={e=>keep(e.target.checked ? kept.filter(k=>k!==i.key) : [...kept,i.key])}/> {i.name}
+                  {/\.(mp4|webm|mov|m4v)$/i.test(i.name) && <button className="btn btn-small" style={{marginLeft:10}} onClick={async ()=>{
+                    show(null)
+                    try {show({path:await window.ivstudio.space.watch({list:plan.list,days:plan.days,projectId:plan.projectId,key:i.key})})} catch(e){show({error:e.message})}
+                  }}>Play</button>}
+                </td>
                 <td>{i.shot}</td>
                 <td className="dim">
                   {i.why}
@@ -88,14 +100,14 @@ function Review({ plan, busy, onClear, onClose }) {
             ))}
           </tbody>
         </table>
-        {plan.count > LIST_SHOWN && <p className="small dim">And {files(plan.count - LIST_SHOWN)} more like these, all in the count above.</p>}
+        {plan.count > limit && <button className="link-btn" onClick={()=>more(limit+LIST_SHOWN)}>Show more · {plan.count-limit} remaining</button>}
       </div>
       <div className="set-actions">
         <button className="link-btn" onClick={onClose} disabled={busy}>
           Cancel
         </button>
-        <button className="btn btn-small btn-primary" disabled={busy} onClick={onClear}>
-          {busy ? 'Moving…' : `Move ${files(plan.count)} to the Recycle Bin`}
+        <button className="btn btn-small btn-primary" disabled={busy || !chosen.length} onClick={()=>{show(null);onClear({...plan,items:chosen,count:chosen.length,bytes:chosen.reduce((n,i)=>n+i.size,0)})}}>
+          {busy ? 'Moving…' : `Move ${files(chosen.length)} to the Recycle Bin`}
         </button>
       </div>
     </div>
@@ -139,13 +151,15 @@ export default function SpacePage({ go, setup, notify }) {
     }
   }, [])
 
+  const serial = useRef(0)
   async function review(list, projectId = null, name = null) {
+    const sequence = ++serial.current
     if (open && open.list === list && open.projectId === projectId) return (setOpen(null), setPlan(null))
     setOpen({ list, projectId, name })
     setPlan(null)
     try {
       const p = await window.ivstudio.space.plan({ list, days, projectId })
-      if (alive.current) setPlan(p)
+      if (alive.current && sequence === serial.current) setPlan(p)
     } catch (err) {
       notify(err.message)
       setOpen(null)
@@ -156,18 +170,18 @@ export default function SpacePage({ go, setup, notify }) {
     if (open?.list === 'oldPreviews' || open?.list === 'project') setOpen(null)
     await measure(d)
   }
-  async function clear() {
-    if (!plan?.count) return
+  async function clear(plan) {
+    if (!plan?.count || plan.list !== open?.list || plan.projectId !== open.projectId) return
     const ok = await ask({
       title: `Move ${files(plan.count)} to the Recycle Bin?`,
-      message: `${files(plan.count)}, ${size(plan.bytes)}, exactly the list shown. You can put them back from the Recycle Bin until you empty it. Anything that changed since the list was made stays.`,
+      message: `${files(plan.count)}, ${size(plan.bytes)}, only the checked files. You can put them back from the Recycle Bin until you empty it. Anything that changed since the list was made stays.`,
       confirm: 'Move to the Recycle Bin',
       danger: true
     })
     if (!ok) return
     setClearing(true)
     try {
-      const r = await window.ivstudio.space.clear({ list: open.list, days, projectId: open.projectId, keys: plan.items.map((i) => i.key) })
+      const r = await window.ivstudio.space.clear({ list: plan.list, days: plan.days, projectId: plan.projectId, keys: plan.items.map((i) => i.key) })
       const left = r.failed.length ? ` ${files(r.failed.length)} couldn’t move: ${r.failed[0].error}` : ''
       notify(`Moved ${files(r.moved)} (${size(r.bytes)}) to the Recycle Bin.${left}`, r.failed.length ? undefined : 'info')
       setOpen(null)

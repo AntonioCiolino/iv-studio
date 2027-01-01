@@ -122,7 +122,10 @@ export function CharacterList({ openCharacter, openShot, notify, characters, set
   async function saveCharacter(id, patch) {
     setCharacters(await C.save(characters.map((c) => (c.id === id ? { ...c, ...patch } : c))))
   }
-  const refresh = async () => setCharacters(await C.list())
+  const refresh = async () => {
+    setCharacters(await C.list())
+    setVoices(await window.ivstudio.voices.list())
+  }
   const openBible = (id, tab = 'look') => (setEditTab(tab), setEditing(id))
   useEffect(() => {
     const take = (d) => {
@@ -1812,6 +1815,17 @@ function Pick({ t, job, act, trainingId, go, setCharacters }) {
             </button>
           ))}
         </div>
+        {t.train.where === 'local' && epochs.length > 1 && <details className="film-library">
+          <summary>Manage old training checkpoints</summary>
+          <p className="small dim">Only the original training file moves to the Recycle Bin. Installed LoRAs and rendered clips stay. Studio keeps the latest and chosen revisions.</p>
+          <div className="film-actions">{epochs.filter(e=>e!==last && e!==t.chosenEpoch).map(e=>
+            <button className="btn btn-small" key={e} onClick={async()=>{
+              if (!await ask({title:'Move epoch '+e+' to the Recycle Bin?',message:'This removes the local training checkpoint and its test entry. Copies already installed in ComfyUI stay.',confirm:'Move to Recycle Bin',danger:true})) return
+              const next = await act('Moving checkpoint',()=>T.recycleEpoch(trainingId,e))
+              if (next) setChosen(old=>old.filter(x=>x!==e))
+            }}>Remove epoch {e}</button>
+          )}</div>
+        </details>}
         <button className="btn btn-primary" disabled={!chosen.length} onClick={test}>
           Test {chosen.length} checkpoint{chosen.length === 1 ? '' : 's'}
         </button>

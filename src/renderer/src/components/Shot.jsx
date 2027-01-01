@@ -135,17 +135,39 @@ const aspectWords = (w, h) => {
 const MODE_NAME = { text: 'Text', reference: 'References', frames: 'First / last frame', continue: 'Continue' }
 
 export function Progress({ job }) {
+  const [checking, check] = useState('')
+  const [stalled, setStalled] = useState(false)
+  useEffect(() => {
+    check('')
+    setStalled(false)
+    // Model loading can take minutes before the first progress event.
+    if (job?.status !== 'running' || job.reconnecting) return
+    const delay = Math.max(0, (job.progress?.at || Date.now()) + 120000 - Date.now())
+    const timeout = setTimeout(() => setStalled(true), delay)
+    return () => clearTimeout(timeout)
+  }, [job?.id, job?.status, job?.progress?.at, job?.reconnecting])
+  const recheck = async () => {
+    check('Checking…')
+    try {
+      const result = await window.ivstudio.jobs.recheck(job.id)
+      check(result.reconnecting ? 'Waiting for ComfyUI' : result.status === 'running' ? 'Still running' : result.status)
+    } catch { check('Could not connect') }
+  }
   if (!job || DONE.includes(job.status)) return null
   const p = job.progress
-  const pct = p ? Math.round((p.value / p.max) * 100) : null
+  const saving = p?.max > 0 && p.value >= p.max
+  const pct = p?.max ? Math.min(99, Math.round((p.value / p.max) * 100)) : null
   return (
     <div className="progress">
       <div className="bar">
         <span style={{ width: `${pct ?? 6}%` }} className={pct == null ? 'indeterminate' : ''} />
       </div>
       <span className="mono dim">
-        {job.status === 'queued' ? `Queued${job.queuePosition ? ` · #${job.queuePosition}` : ''}` : p ? `Step ${p.value}/${p.max}` : 'Working…'}
+        {job.reconnecting ? 'Reconnecting to ComfyUI…' : job.status === 'queued' ? `Queued${job.queuePosition ? ` · #${job.queuePosition}` : ''}` : stalled ? 'No step update for 2 min · checking automatically' : saving ? 'Step complete · waiting for output' : p ? `Step ${p.value}/${p.max}` : 'Working…'}
       </span>
+      {(job.kind === 'finish' || stalled || job.reconnecting) && (
+        <button className="link-btn mono" onClick={recheck} disabled={checking === 'Checking…'} title="Check the existing render without starting another">{checking && checking !== 'Checking…' ? checking + ' · ' : ''}{checking === 'Checking…' ? checking : 'Check status'}</button>
+      )}
       <button className="link-btn mono" onClick={() => window.ivstudio.jobs.cancel(job.id)}>
         Cancel
       </button>

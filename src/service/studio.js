@@ -16,6 +16,7 @@ import { probe } from './media.js'
 import { fitForUpload } from './uploadfit.js'
 import { newPartArgs, newPartPath, newPartSeconds, newPartStart } from './contonly.js'
 import { soundFix, soundFixArgs, soundFixPath } from './contsound.js'
+import { separateRefModTakes } from './graph.js'
 import { buildPrompt, checkPrompt } from './graph.js'
 import { applyPatch, fitsH3TextEncoder, fitsH3Vae, planFinish, planPreviews, skipsDlss } from './plan.js'
 import { DEROPE_CHECKPOINT, DEROPE_CLASSES, DEROPE_ID, DEROPE_LICENCE, deropeReady } from './derope.js'
@@ -1935,7 +1936,7 @@ export class Studio {
     if (['previews', 'finish'].includes(kind) && this.livePreviewOn() && !this.comfy.remote && (await this.capabilities()).livePreview) {
       prompt = withLivePreview(prompt, kind === 'finish' ? { guiders: ['14', '26'], size: 640 } : {})
     }
-    return this.submitGraph({ kind, graph: prompt, projectId: project.id, plan, name, parent, previewPlan })
+    return this.submitGraph({ kind, graph: separateRefModTakes(prompt), projectId: project.id, plan, name, parent, previewPlan })
   }
 
   // Before a render on this PC: IV Studio's own GPU users stop (beforeRender, set by the app and the MCP
@@ -2265,6 +2266,36 @@ export class Studio {
       fs.renameSync(`${dest}.part`, dest)
     }
     return dest
+  }
+
+  // A finish can repeat the same preview. Remove every reference to that
+  // one file in the shot or sequence, keeping jobs, seeds and sibling takes.
+  deleteLibraryVideo(kind, id, file) {
+    const sequence = kind === 'sequence' ? this.getSequence(id) : null
+    const projectId = sequence ? sequence.projectId : id
+    const ids = new Set([
+      ...(projectId ? this.getProject(projectId).jobs : []),
+      ...(sequence?.jobs || []),
+      ...(sequence?.versions || []).map(v => v.jobId),
+      ...(sequence?.renders || []).map(r => r.jobId),
+      ...Object.values(sequence?.shotJobs || {}).flatMap(s => [s.previews, s.finish])
+    ])
+    const jobs = [...ids].filter(Boolean).map(jid => readJson(this.jobFile(jid), null)).filter(Boolean)
+    if (jobs.some(j => jobInFlight(j, Date.now(), this.running))) throw new Error('Wait for this render to finish before deleting a video.')
+    const affected = jobs.filter(j => j.outputs?.some(o => o.path === file))
+    if (!affected.length) throw new Error('This video is no longer in the shot or sequence.')
+    // If a locked file cannot be removed, put the original records back.
+    const saved = []
+    try {
+      for (const j of affected) {
+        writeJson(this.jobFile(j.id), { ...j, outputs: j.outputs.filter(o => o.path !== file) })
+        saved.push(j)
+      }
+      fs.unlinkSync(file)
+    } catch (err) {
+      for (const j of saved) writeJson(this.jobFile(j.id), j)
+      throw err
+    }
   }
 
   // Every IV Studio render, newest first: shot finals and previews, sequence versions and finals.
@@ -2793,7 +2824,26 @@ export class Studio {
     return this.publicJob(job)
   }
 
+  // The timeline, queue and status button can ask simultaneously. Settle only once,
+  // especially when a successful finish will automatically submit an enhancement.
   async refreshJob(id) {
+    this.refreshing ??= new Map()
+    if (!this.refreshing.has(id)) this.refreshing.set(id, Studio.prototype.readRender.call(this,id).finally(() => this.refreshing.delete(id)))
+    return this.refreshing.get(id)
+  }
+
+  // ComfyUI sometimes drops a history record before the next poll. A sampler
+  // reaching its last step is never proof of success. Require the successful
+  // execution event AND the final video output for this exact local prompt.
+  completedFinish(job) {
+    if (job.kind !== 'finish' || this.comfy.remote || this.vault || (job.where || 'local') !== 'local' || (job.server && job.server !== this.comfy.url)) return null
+    if (!this.succeeded?.has(job.promptId)) return null
+    const outputs = this.partial.get(job.promptId)
+    if (!outputs || !this.collectOutputs(job, outputs).some(o => o.kind === 'final' && o.path && fs.existsSync(o.path))) return null
+    return { status: { status_str: 'success' }, outputs }
+  }
+
+  async readRender(id) {
     const job = this.getJob(id)
     if (['success', 'error', 'cancelled'].includes(job.status)) return this.publicJob(job)
     if (job.amdWaiting) return this.amdWaitingJob(job)
@@ -2803,10 +2853,22 @@ export class Studio {
     try {
       h = (await this.comfy.history(job.promptId))[job.promptId]
     } catch (err) {
-      return this.publicJob({ ...job, note: err.message })
+      const saved = Studio.prototype.completedFinish.call(this,job)
+      if (saved) return this.settleJob(job, saved)
+      return this.publicJob({ ...job, reconnecting: true, note: err.message })
     }
+    h ||= Studio.prototype.completedFinish.call(this,job)
     if (h) return this.settleJob(job, h)
-    const q = await this.comfy.queue()
+    let q
+    try {
+      q = await this.comfy.queue()
+    } catch (err) {
+      // History can answer just before a connection drops. Don't mistake
+      // a failed queue poll for an empty queue or submit the shot again.
+      const saved = Studio.prototype.completedFinish.call(this, job)
+      if (saved) return this.settleJob(job, saved)
+      return this.publicJob({ ...job, reconnecting: true, note: err.message })
+    }
     if (q.queue_running.some((i) => i[1] === job.promptId)) job.status = 'running'
     else {
       const pos = q.queue_pending.findIndex((i) => i[1] === job.promptId)
@@ -2816,7 +2878,7 @@ export class Studio {
         if (found) return this.settleJob(job, found)
       }
       if (pos < 0 && (await this.lostByComfy(job))) return this.publicJob(job)
-      if (pos < 0 && job.lostCheck) return this.refreshJob(id) // it finished between the two questions
+      if (pos < 0 && job.lostCheck) return Studio.prototype.readRender.call(this,id) // it finished between the two questions
       job.status = pos >= 0 ? 'queued' : job.status
       job.queuePosition = pos >= 0 ? pos + 1 + q.queue_running.length : undefined
     }
@@ -2839,6 +2901,8 @@ export class Studio {
     if (h.status?.gpu) job.ivcloudGpu = h.status.gpu
     job.outputs = this.collectOutputs(job, h.outputs || {})
     this.partial.delete(job.promptId)
+    this.succeeded?.delete(job.promptId)
+    this.progress.delete(job.promptId)
     // a finish that made no final isn't ready, whatever ComfyUI calls it (GitHub #145)
     if (job.kind === 'finish' && job.status === 'success' && !job.outputs.some((o) => o.kind === 'final')) {
       job.status = 'error'
@@ -3264,6 +3328,10 @@ export class Studio {
       } catch {}
       if (!stopped) setTimeout(scanGuests, 2000)
     }
+    // ComfyUI may execute the H3 samplers out of order (e.g. 2, 3, 1).
+    // Track the sampler for this prompt instead of counting step resets.
+    const samplers = new Map([['15', 1], ['115', 2], ['125', 3]])
+    let activeSampler = null
     const handle = (ev) => {
       if (typeof ev.data !== 'string') return
         let msg
@@ -3273,16 +3341,26 @@ export class Studio {
           return
         }
         const d = msg.data || {}
-        if (msg.type === 'progress' && d.prompt_id) this.progress.set(d.prompt_id, { value: d.value, max: d.max, node: d.node })
-        if (msg.type === 'executing' && d.prompt_id) this.running = d.node == null ? null : d.prompt_id
+        if (msg.type === 'progress' && d.prompt_id) this.progress.set(d.prompt_id, { value: d.value, max: d.max, node: d.node, at: Date.now() })
+        if (msg.type === 'execution_success' && d.prompt_id) {
+          this.succeeded ??= new Set()
+          this.succeeded.add(d.prompt_id)
+          if (this.succeeded.size > 128) this.succeeded.delete(this.succeeded.values().next().value)
+        }
+        if (msg.type === 'executing' && d.prompt_id) {
+          this.running = d.node == null ? null : d.prompt_id
+          if (activeSampler?.id !== this.running) activeSampler = null
+          const take = samplers.get(String(d.node))
+          if (take && this.queueIndex().get(d.prompt_id)?.kind === 'previews') activeSampler = { id: d.prompt_id, take }
+        }
         if (msg.type === 'executing' && d.prompt_id && d.node == null) (this.progress.delete(d.prompt_id), this.live.delete(d.prompt_id))
         // a node's saved files while the render runs: a hunt's takes show (and can be finished) as each one is made
         if (msg.type === 'executed' && d.prompt_id && d.node && d.output) this.partial.set(d.prompt_id, { ...(this.partial.get(d.prompt_id) || {}), [d.node]: d.output })
         // a live preview step (remote.js withLivePreview): it carries no prompt id, so it belongs to the running one;
-        // its step count starting again means the next preview take has begun
+        // for other workflows a reset of the step count indicates the next take
         if (msg.type === 'kj_preview_override' && d.image && this.running) {
           const prev = this.live.get(this.running)
-          const take = !prev ? 1 : d.step < prev.step ? prev.take + 1 : prev.take
+          const take = activeSampler?.take ?? (!prev ? 1 : d.step < prev.step ? prev.take + 1 : prev.take)
           const live = { promptId: this.running, image: `data:${d.mime || 'image/jpeg'};base64,${d.image}`, step: d.step, total: d.total, take, at: Date.now() }
           this.live.set(this.running, live)
           msg = { type: 'iv_live', data: live }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useSelection } from '../selection'
 import { media } from '../media'
 import { libLabel } from './ProjectFiles'
@@ -52,7 +53,6 @@ export function toSets(items) {
 // Pictures and videos sit in a frame of their own shape, as big as the stage allows (see .viewer-frame).
 function Player({ item }) {
   const [ar, setAr] = useState(null)
-  useEffect(() => setAr(null), [item.key])
   const frame = (child) => (
     <div className="viewer-frame" style={{ '--ar': ar || 16 / 9, visibility: ar ? 'visible' : 'hidden' }}>
       {child}
@@ -79,6 +79,16 @@ function Player({ item }) {
 // The pop-up: one version big, every version of the set underneath, and the next or previous set a click
 // (or an arrow key) away.
 export function Viewer({ sets, at, setAt, onClose, onDeleted, edits, notify, sendToCreate, pictureToShot, openEdit, openShot, openSequence, reuseInCreate }) {
+  const [menu, setMenu] = useState(true)
+  const [confirming, setConfirming] = useState(false)
+  const closeRef = useRef(null)
+  const deleteRef = useRef(null)
+  const viewerRef = useRef(null)
+  useEffect(() => {
+    const previous = document.activeElement
+    closeRef.current?.focus({ preventScroll: true })
+    return () => previous?.focus({ preventScroll: true })
+  }, [])
   const [si, ii] = at
   const set = sets[si]
   const item = set?.items[ii]
@@ -106,6 +116,16 @@ export function Viewer({ sets, at, setAt, onClose, onDeleted, edits, notify, sen
   const stepSet = (d) => sets[si + d] && setAt([si + d, 0])
   useEffect(() => {
     const key = (e) => {
+      if (confirming || e.defaultPrevented || document.querySelector('[role="alertdialog"]')) return
+      if (e.key === 'Tab' && viewerRef.current?.contains(e.target)) {
+        const buttons = [...viewerRef.current.querySelectorAll('button:enabled,select:enabled,video[controls],audio[controls],a[href]')].filter(el => el.getClientRects().length)
+        if (e.target === (e.shiftKey ? buttons[0] : buttons.at(-1))) {
+          e.preventDefault()
+          const next = e.shiftKey ? buttons.at(-1) : buttons[0]
+          next?.focus()
+        }
+        return
+      }
       if (e.target.tagName === 'SELECT') return
       if (e.key === 'Escape') onClose()
       else if (e.key === 'ArrowRight') (e.preventDefault(), step(1))
@@ -149,16 +169,50 @@ export function Viewer({ sets, at, setAt, onClose, onDeleted, edits, notify, sen
     const ok = await ask({ title: 'Remove from your Library?', message: saved ? `The downloaded copy on this PC is deleted. It stays in your ${item.provider.name} account.` : `It stays in your ${item.provider.name} account.`, confirm: 'Remove', danger: saved })
     if (!ok) return
     onClose()
-    window.ivstudio.library.hide(item.provider.key).catch((err) => notify(err.message))
+    window.ivstudio.library.hide(item.provider.key, saved).catch((err) => notify(err.message))
   }
   const meta = [item.detail, secs(item.duration), new Date(item.at).toLocaleString()].filter(Boolean)
   // Delete (library:delete): this version, or the whole tile, as the kind allows; asks first and says what stays
-  const deletes = onDeleted && !item.provider ? deleteChoices(item, set) : []
+  const localMedia = !sound && !item.remote && !!item.file?.path
+  // Keep whole-set and project actions separate from the single-file button.
+  const choices = onDeleted && !item.provider ? deleteChoices(item, set) : []
+  const deletes = choices.filter(d => {
+    if (!localMedia) return true
+    if (item.imageId) return d.all && set.items.length > 1
+    if (item.editId) return false
+    if (item.key.startsWith('clipfx:')) return set.items.length > 1
+    return true
+  })
+  const deleteFile = async () => {
+    if (confirming || !localMedia) return
+    setConfirming(true)
+    const player = viewerRef.current?.querySelector('.viewer-media')
+    const playing = player?.paused === false
+    player?.pause?.()
+    try {
+      const token = await window.ivstudio.library.prepareDeleteFile({ key: item.key, expected: item.file.path })
+      const confirmed = await ask({
+        title: 'Permanently delete this ' + (item.type === 'image' ? 'picture' : 'video') + '?',
+        message: 'This deletes the file from disk immediately. You can’t undo it. Projects that use this file may lose access to it.' +
+          (item.provider ? ' The original stays in your ' + item.provider.name + ' account.' : ''),
+        details: [['Version', item.variant || item.label], ['File', item.file.path]],
+        confirm: 'Delete permanently', danger: true, focusCancel: true
+      })
+      await window.ivstudio.library.deleteFile({ token, confirmed })
+      if (confirmed) onDeleted({ permanent: true })
+      else if (playing) player.play().catch(() => {})
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setConfirming(false)
+      requestAnimationFrame(() => deleteRef.current?.focus({ preventScroll: true }))
+    }
+  }
   // Use these settings / Re-roll (App.jsx reuseInCreate): Create opens with how this was made
   const reuse = reuseInCreate && reuseKind(item)
   const again = (reroll) => (onClose(), reuseInCreate(item, { reroll }).catch((err) => notify(err.message)))
   const remove = async (d) => {
-    if (!(await ask({ title: d.title, message: d.message, confirm: 'Delete', danger: true }))) return
+    if (!(await ask({ title: d.title, message: d.message, confirm: 'Delete', danger: true, focusCancel: true }))) return
     try {
       await window.ivstudio.library.delete({ key: item.key, all: !!d.all })
       onDeleted(d)
@@ -178,11 +232,24 @@ export function Viewer({ sets, at, setAt, onClose, onDeleted, edits, notify, sen
         : item.sequenceId
           ? { label: 'Open sequence', run: () => openSequence(item.sequenceId) }
           : null
-  return (
-    <div className="viewer-backdrop" onClick={onClose}>
-      <div className="viewer" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={set.name}>
+  return createPortal(
+    <div className="viewer-backdrop">
+      <div ref={viewerRef} className={`viewer ${menu ? '' : 'viewer-wide'}`} role="dialog" aria-modal="true" aria-label={set.name}>
+        <header className="viewer-toolbar">
+          <span className="viewer-count mono small">{pos + 1} / {flat.length}</span>
+          <span className="viewer-title" title={set.name}>{set.name}{item.variant && <span className="dim"> · {item.variant}</span>}</span>
+          {onDeleted && localMedia && (
+            <button ref={deleteRef} className="btn btn-small viewer-delete viewer-permanent" disabled={confirming} onClick={deleteFile}>
+              Delete permanently
+            </button>
+          )}
+          <button className="btn btn-small" aria-expanded={menu} aria-controls="viewer-menu" onClick={() => setMenu(!menu)}>
+            {menu ? 'Hide menu' : 'Show menu'}
+          </button>
+          <button ref={closeRef} className="viewer-close" onClick={onClose} aria-label="Close" title="Close (Esc)">×</button>
+        </header>
         <div className={`viewer-stage ${sound ? 'is-sound' : ''}`}>
-          <Player item={item} />
+          <Player key={item.key} item={item} />
           <button className="viewer-nav prev" disabled={pos <= 0} onClick={() => step(-1)} aria-label="Previous">
             ‹
           </button>
@@ -190,21 +257,17 @@ export function Viewer({ sets, at, setAt, onClose, onDeleted, edits, notify, sen
             ›
           </button>
         </div>
-        <aside className="viewer-side">
+        <aside className="viewer-side" id="viewer-menu" hidden={!menu}>
           <div className="viewer-head">
             <span className="mono small dim">
-              {set.group} · {pos + 1} of {flat.length}
+              {set.group}
             </span>
             <span className="viewer-head-end">
               <Help page="viewer" compact />
-              <button className="viewer-close" onClick={onClose} aria-label="Close" title="Close (Esc)">
-                ×
-              </button>
             </span>
           </div>
-          <h2 className="viewer-name">{set.name}</h2>
+          <h2 className="viewer-name">{item.variant || set.name}</h2>
           <div className="viewer-meta">
-            <span className="viewer-variant">{item.variant || item.label}</span>
             {meta.length > 0 && <span className="mono small dim">{meta.join(' · ')}</span>}
           </div>
           <Details item={item} notify={notify} />
@@ -293,7 +356,7 @@ export function Viewer({ sets, at, setAt, onClose, onDeleted, edits, notify, sen
                 Show file
               </button>
             )}
-            {item.provider && (
+            {item.provider && !localMedia && (
               <button className="link-btn mono viewer-reveal" onClick={removeProvider}>
                 Remove from Library
               </button>
@@ -307,7 +370,8 @@ export function Viewer({ sets, at, setAt, onClose, onDeleted, edits, notify, sen
           <span className="mono small dim viewer-keys">← → versions · ↑ ↓ next · Esc</span>
         </aside>
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }
 
@@ -400,14 +464,18 @@ function Details({ item, notify }) {
 }
 
 // ms: Select mode (MultiSelect.jsx), when the page has it: the tile is a checkbox then
-// onPick (the redesigned Library): a click picks the tile for the Use it panel and a double click opens the viewer;
-// without it a click opens the viewer. The dot says what made it (free here, paid online, synced from a provider).
+// Picture and video tiles open immediately. Audio keeps the Use it panel on first click.
 export function Tile({ set, onOpen, onPick, picked = false, ms = null }) {
   const c = set.cover
   const ref = useRef(null)
   const count = set.items.length
+  const visual = c.type === 'image' || c.type === 'video'
+  const activate = () => {
+    onPick?.()
+    if (visual || !onPick) onOpen()
+  }
   return (
-    <button className={`lib-item lib-tile lib-k-${kindOf(c)} ${c.type !== 'video' && c.type !== 'image' && !c.provider?.thumb ? 'lib-sound' : ''} ${picked ? 'picked' : ''}`} aria-pressed={onPick && !ms?.on ? picked : undefined} onClick={onPick || onOpen} onDoubleClick={onPick ? onOpen : undefined} onMouseEnter={() => ref.current?.play?.().catch(() => {})} onMouseLeave={() => ref.current?.pause?.()} {...(ms ? selectProps(ms, set.key, set.name) : {})}>
+    <button className={`lib-item lib-tile lib-k-${kindOf(c)} ${c.type !== 'video' && c.type !== 'image' && !c.provider?.thumb ? 'lib-sound' : ''} ${picked ? 'picked' : ''}`} aria-haspopup={visual && !ms?.on ? 'dialog' : undefined} aria-pressed={!visual && onPick && !ms?.on ? picked : undefined} onClick={activate} onDoubleClick={!visual && !ms?.on && onPick ? onOpen : undefined} onMouseEnter={() => ref.current?.play?.().catch(() => {})} onMouseLeave={() => ref.current?.pause?.()} {...(ms ? selectProps(ms, set.key, set.name) : {})}>
       {ms && <Tick ms={ms} on={ms.has(set.key)} />}
       {c.remote ? (
         c.provider?.thumb ? (
@@ -624,7 +692,7 @@ export default function MediaLibrary(ctx) {
   const characters = ctx.characters || []
   const [items, setItems] = useState(null)
   const [edits, setEdits] = useState([])
-  const [open, setOpen] = useState(null) // [set index, version index]
+  const [open, setOpen] = useState(null) // stable identity across provider refreshes
   const [filter, setFilter] = useState(() => {
     try {
       return localStorage.getItem('iv.libraryFilter') || 'all'
@@ -644,7 +712,11 @@ export default function MediaLibrary(ctx) {
     window.ivstudio.library.all().then(setItems, (err) => (ctx.notify(err.message), setItems([])))
     window.ivstudio.edits.list().then(setEdits, () => {})
   }, [])
-  const deleted = () => (setOpen(null), ctx.notify?.('Deleted.', 'ok'), window.ivstudio.library.all().then(setItems, () => {}))
+  const deleted = (action) => {
+    setOpen(null)
+    ctx.notify?.(action.permanent ? 'File permanently deleted.' : 'Deleted.', 'ok')
+    window.ivstudio.library.all().then(setItems, err => ctx.notify(err.message))
+  }
   // a provider's renders (providerlib.js): the list again whenever a sync or a download changes something
   const [prov, setProv] = useState(null)
   useEffect(() => {
@@ -714,7 +786,15 @@ export default function MediaLibrary(ctx) {
   // the tile picked for the Use it panel: the first one until you click another
   const [pickedKey, setPickedKey] = useState(null)
   const picked = sets.find((x) => x.key === pickedKey) || sets[0] || null
-  const open1 = (x) => setOpen([x.idx, 0])
+  const openAt = ([i, j]) => {
+    const item = sets[i]?.items[j]
+    if (item) setOpen({ key: item.key, path: item.file?.path })
+  }
+  const open1 = (x) => openAt([x.idx, 0])
+  const isOpen = i => i.key === open.key && (!open.path || i.file?.path === open.path)
+  const viewed = open && sets.find(s => s.items.some(isOpen))
+  const version = viewed?.items.findIndex(isOpen)
+  useEffect(() => { if (open && !viewed) setOpen(null) }, [open, viewed])
   const tile = (x) => <Tile key={x.key} set={x} ms={ms} picked={picked?.key === x.key} onPick={() => setPickedKey(x.key)} onOpen={() => open1(x)} />
   // Everything: a group per kind, newest first, with See all; one kind: by day as before
   const kinds = KINDS.filter(([id]) => id !== 'all').map(([id, title, sub]) => [id, title, sub, sets.filter((x) => kindOf(x) === id)]).filter(([, , , list]) => list.length)
@@ -787,7 +867,7 @@ export default function MediaLibrary(ctx) {
         </div>
       )}
       <SelectBar ms={ms} matching={sets.length} shown={filter === 'all' && sort === 'new' ? kinds.reduce((n, [id, , , l]) => n + Math.min(id === 'image' ? PICTURES : PER_GROUP, l.length), 0) : Math.min(limit, sets.length)} onDelete={deletePicked} busy={deleting} />
-      {open && sets[open[0]] && <Viewer sets={sets} at={open} setAt={setOpen} onClose={() => setOpen(null)} onDeleted={deleted} edits={edits} {...ctx} />}
+      {viewed && <Viewer sets={sets} at={[viewed.idx, version]} setAt={openAt} onClose={() => setOpen(null)} onDeleted={deleted} edits={edits} {...ctx} />}
     </div>
   )
 }

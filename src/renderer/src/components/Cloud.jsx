@@ -295,6 +295,7 @@ function RunPodSteps({ st, busy, run, notify, refresh, links, gpus, gpu, setGpu,
   }
   return (
     <>
+      <p className="small">Connect here with your RunPod API key. After setup, switch Render on to The cloud. Studio signs in automatically. Port 8189 is a private connection for Studio. Leave the pod token in RunPod and skip the browser sign-in.</p>
       <StepBox n={1} title="Your RunPod account" sub="Your API key, kept encrypted on this PC." done={!!rp.hasKey}>
         <KeyRow label="RunPod API key" placeholder="RunPod API key (rpa_…)" saved={!!rp.hasKey} busy={busy} onSave={saveKey}>
           <p className="small dim">

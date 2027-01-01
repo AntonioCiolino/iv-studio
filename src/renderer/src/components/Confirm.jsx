@@ -12,6 +12,7 @@ export function ask(options) {
 export function ConfirmHost() {
   const [req, setReq] = useState(null)
   const okRef = useRef(null)
+  const cancelRef = useRef(null)
   const inputRef = useRef(null)
   const [text, setText] = useState('')
   useEffect(() => {
@@ -22,11 +23,19 @@ export function ConfirmHost() {
     if (!req) return
     setText(req.input?.value || '')
     if (req.input) setTimeout(() => inputRef.current?.select(), 0)
+    else if (req.focusCancel) cancelRef.current?.focus()
     else okRef.current?.focus()
     const onKey = (e) => {
       // Escape and the arrows belong to this question, not to the viewer it was asked from
       if (e.key === 'Escape') (e.preventDefault(), e.stopPropagation(), answer(false))
       else if (e.key.startsWith('Arrow') && !req.input) e.stopPropagation()
+      else if (req.focusCancel && e.key === 'Tab') {
+        e.preventDefault()
+        const next = e.target === cancelRef.current ? okRef : cancelRef
+        next.current?.focus()
+      }
+      // A permanent delete requires deliberate activation of its confirm button.
+      else if (req.focusCancel && e.key === 'Enter' && e.target !== okRef.current) return
       // Enter on Cancel is Cancel; anywhere else it's yes
       else if (e.key === 'Enter' && !(e.target.tagName === 'BUTTON' && e.target !== okRef.current)) (e.preventDefault(), e.stopPropagation(), answer(true))
     }
@@ -58,7 +67,7 @@ export function ConfirmHost() {
         )}
         <div className="modal-foot">
           <span className="spacer" />
-          <button className="btn btn-small" onClick={() => answer(false)}>
+          <button ref={cancelRef} className="btn btn-small" onClick={() => answer(false)}>
             {req.cancel || 'Cancel'}
           </button>
           <button ref={okRef} className={`btn btn-small ${req.danger ? 'btn-danger' : 'btn-primary'}`} onClick={() => answer(true)}>

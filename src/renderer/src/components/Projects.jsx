@@ -4,6 +4,7 @@ import { ask } from './Confirm'
 import StageBoard from './StageBoard'
 import { needsPrevis } from '../../../service/staging'
 import { fileUrl } from './edit/model'
+import Locations from './Locations'
 import Hero from './Hero'
 import Stage from './Stage'
 import QuickBar from './AudioQuick'
@@ -1377,6 +1378,13 @@ function Cast({ v, act, characters, notify, go, setStep, everything, onDone }) {
       node: (
         <>
           <h2 className="wiz-q">Where does it happen?</h2>
+          <Locations label="Use in film" onUse={l => {
+            const at = v.locations.findIndex(x=>x.name.trim().toLowerCase()===l.name.toLowerCase())
+            const place = {name:l.name, description:l.description, pictures:l.pictures, libraryId:l.id}
+            if (at < 0) return save({locations:[...v.locations,place]})
+            if (v.locations[at].pictures.length && !window.confirm('Replace the reference pictures for '+l.name+' in this film?')) return
+            return setPlace(at, {...place, angles:[]})
+          }}/>
           <p className="wiz-help">Describe each place or add a photo. No photo? One is drawn for you.</p>
       <div className="wiz-places">
         {v.locations.map((l, i) => (
@@ -1387,6 +1395,9 @@ function Cast({ v, act, characters, notify, go, setStep, everything, onDone }) {
             <input className="wiz-place-name" defaultValue={l.name} aria-label="Place name" onBlur={(e) => e.target.value !== l.name && setPlace(i, { name: e.target.value })} />
             <textarea rows={3} defaultValue={l.description} placeholder="What does it look like? The room, the light, the colours." onBlur={(e) => e.target.value !== l.description && setPlace(i, { description: e.target.value })} />
             <MicButton />
+            {l.pictures.length > 1 && <div className="film-actions film-views">
+              {l.pictures.map((p,k)=><button type="button" key={p} aria-label={'Use view '+(k+1)+' of '+l.name} aria-pressed={k===0} onClick={()=>setPlace(i,{pictures:[p,...l.pictures.filter(f=>f!==p)]})}><img src={fileUrl(p)} alt=""/></button>)}
+            </div>}
             <span className="wiz-place-foot">
               {l.pictures[0] && (
                 <button className="link-btn mono small" onClick={() => setPlace(i, { pictures: [] })}>
@@ -2100,7 +2111,8 @@ function FilmSettings({ v, act, notify, go }) {
       </label>
       <label className="small" title="Locked recording: each line is said first (or recorded) and locked into the shot's sound, as before. Voice sample as reference: the speaker's voice sample guides how they sound, H3 says the line from the prompt with nothing locked, and the take keeps its own sound. Each shot can choose for itself.">
         <span className="dim">Spoken lines</span>
-        <select value={s.lineMode || 'locked'} onChange={(e) => save({ lineMode: e.target.value }, e.target.value === 'sample' ? 'Lines film with voice samples now. Give each made-up role a sample on their card in Cast.' : 'Lines film as locked recordings.')} aria-label="How this film's spoken lines are used">
+        <select value={s.lineMode || ''} onChange={(e) => save({ lineMode: e.target.value }, !e.target.value ? 'Using character preferences.' : e.target.value === 'sample' ? 'Lines film with voice samples now. Give each made-up role a sample on their card in Cast.' : 'Lines film as locked recordings.')} aria-label="How this film's spoken lines are used">
+          <option value="">Character preference</option>
           <option value="locked">Locked recording</option>
           <option value="sample">Voice sample as reference</option>
         </select>
@@ -3046,7 +3058,7 @@ function ShotDrawer({ v, fams, notify, go, sceneId, sh, act, ready, characters, 
             <label className="small" title="Locked recording: the line's recording is locked into the sound and the shot lip-syncs to it. Voice sample as reference: the speaker's voice sample guides how they sound, H3 says the line from the prompt, and the take keeps its own sound.">
               <span className="dim">The line </span>
               <select value={sh.lineMode || ''} onChange={(e) => edit({ lineMode: e.target.value || null })} aria-label="How this shot's line is used">
-                <option value="">As the film says ({(v.settings?.lineMode || 'locked') === 'sample' ? 'voice sample' : 'locked recording'})</option>
+                <option value="">Automatic ({sh.speech.mode === 'sample' ? 'voice sample' : 'locked recording'})</option>
                 <option value="locked">Locked recording</option>
                 <option value="sample">Voice sample as reference</option>
               </select>

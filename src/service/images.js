@@ -1244,8 +1244,8 @@ export class Images {
     const r = this.all().find((x) => x.id === id)
     if (!r) throw new Error(`No picture set ${id}.`)
     if (!(r.files || []).includes(file)) throw new Error('That picture isn’t in this set.')
-    if (r.files.length === 1) return this.delete(id)
     if (!DONE.includes(r.status)) throw new Error('Wait for this set to finish, then delete the picture.')
+    if (r.files.length === 1) return this.delete(id)
     fs.rmSync(file, { force: true })
     this.saveAll(this.all().map((x) => (x.id === id ? { ...x, files: x.files.filter((f) => f !== file) } : x)))
     return { deleted: id, file }

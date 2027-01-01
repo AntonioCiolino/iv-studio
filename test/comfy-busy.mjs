@@ -22,8 +22,21 @@ const held = []
 const busy = net.createServer((s) => held.push(s)) // takes the connection, never answers
 const comfyLike = http.createServer((req, res) => {
   res.setHeader('Content-Type', 'application/json')
+  if (req.url === '/queue') return res.end('{"queue_running":[],"queue_pending":[[1,"legacy"]]}')
   res.end(JSON.stringify(req.url === '/system_stats' ? { system: { os: process.platform, comfyui_version: '0.42.5' }, devices: [] } : {}))
 })
+const log = []
+const modern = http.createServer((req, res) => {
+  log.push(req.method + ' ' + req.url)
+  res.setHeader('Content-Type', 'application/json')
+  if (req.url === '/api/system_stats') return res.end(JSON.stringify({ system: { os: 'nt' }, devices: [] }))
+  if (req.url === '/api/queue') return res.end('{"queue_running":[],"queue_pending":[]}')
+  if (req.url === '/api/object_info') return res.end('{"node":{}}')
+  if (req.url === '/api/prompt') res.statusCode = 500
+  else res.statusCode = 404
+  res.end('{}')
+})
+const modernPort = await listen(modern)
 const closed = net.createServer()
 const busyPort = await listen(busy)
 const comfyPort = await listen(comfyLike)
@@ -32,6 +45,22 @@ await new Promise((r) => closed.close(r)) // a port nothing listens on
 const at = (p) => `http://127.0.0.1:${p}`
 
 try {
+  const startup = new Comfy(at(modernPort))
+  await startup.queue({ timeout: 8000 })
+  await startup.queue()
+  ok(log.join() === 'GET /api/system_stats,GET /api/queue,GET /api/queue', 'an early queue check discovers the prefix once, before setup')
+  const legacy = new Comfy(at(comfyPort))
+  ok((await legacy.queue()).queue_pending[0][1] === 'legacy' && legacy.apiUrl === legacy.url, 'an early queue check sees work waiting on a legacy server')
+  const explicit = new Comfy(at(modernPort) + '/api')
+  ok((await explicit.queue()).queue_pending.length === 0, 'explicit API addresses are never double-prefixed')
+  const client = new Comfy(at(modernPort))
+  ok(await comfyUp(client.url), 'startup recognizes a server with only prefixed HTTP routes')
+  await client.systemStats()
+  ok((await client.queue()).queue_running.length === 0 && !!(await client.objectInfo()).node, 'the local client uses /api after setup')
+  const rejected = await client.req('/prompt', { method: 'POST', json: {} }).catch(e => e)
+  ok(rejected.status === 500 && log.filter(r => r.startsWith('POST')).join() === 'POST /api/prompt', 'a failed POST is never replayed')
+  client.url = at(comfyPort)
+  ok(client.apiUrl === client.url && !!(await client.systemStats()).system, 'changing address forgets the prefix and supports legacy servers')
   ok((await comfyState(at(comfyPort))) === 'up', 'a ComfyUI that answers is up')
   ok((await comfyState(at(busyPort), 800)) === 'busy', 'one that takes the connection but doesn’t answer is busy')
   ok((await comfyState(at(closedPort))) === 'down', 'a closed port is down')
@@ -69,6 +98,7 @@ try {
   held.forEach((s) => s.destroy())
   busy.close()
   comfyLike.close()
+  modern.close()
 }
 console.log(`${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

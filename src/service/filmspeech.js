@@ -53,6 +53,16 @@ export function fitSeconds(sh) {
   return Math.max(least, Math.min(s, clamp(Math.ceil(d + LINE_LEAD), MIN_SHOT_SECONDS, 15)))
 }
 
+// With a sample H3 supplies the words. Spare time after a short line can turn
+// into repeated dialogue. Respect directed timing, action and recorded takes.
+export function sampleSeconds(sh, sample) {
+  const seconds = fitSeconds(sh)
+  if (!sample || sh.voiceLine?.file || sh.secondsBy === 'person' || sh.continues || sh.stage || visibleFill(sh)) return seconds
+  const spoken = lineSeconds(sh.line)
+  if (!spoken || seconds - spoken <= SPARE_WARN) return seconds
+  return Math.min(seconds, lineNeed(sh.line))
+}
+
 // A warning for the shot (or null): more than about 2 s longer than its line with nothing visible to fill it.
 export function lineFitWarning(sh, seconds = fitSeconds(sh)) {
   if (!sh?.line || visibleFill(sh)) return null

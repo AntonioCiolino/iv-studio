@@ -9,6 +9,7 @@ import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { localStats } from './comfyapi.js'
 
 const LAUNCHABLE = /\.(lnk|bat|cmd|exe)$/i
 const LINUX_LAUNCHABLE = /\.(sh|py|AppImage)$/i
@@ -205,7 +206,7 @@ const execFileText = (cmd, args) =>
   new Promise((resolve, reject) => execFile(cmd, args, { windowsHide: true, timeout: 20000, maxBuffer: 8 << 20 }, (err, out) => (err ? reject(err) : resolve(String(out)))))
 
 // The port a ComfyUI command line listens on: its --port, else ComfyUI's default.
-export const portOf = (cmd) => Number((/--port[=\s]+(\d+)/.exec(cmd || '') || [])[1]) || 8188
+export const portOf = (cmd) => Number((/--port["']?[=\s]+["']?(\d+)/.exec(cmd || '') || [])[1]) || 8188
 
 // The ComfyUI process that would answer at this address, or null: a main.py on the same port that is this install's
 // (its Python or path is in the launcher's folder, from comfyHome) or mentions ComfyUI. Two ComfyUIs can't share a
@@ -248,7 +249,7 @@ export function noteLaunch(file, launcher, now = Date.now()) {
 // folder (portable installs use paths relative to it); a shortcut keeps its own "Start in" folder.
 // (explorer.exe <file> is not an option: it starts a .bat in C:\Windows\System32.)
 // On Linux it starts in its own session (setsid), so it outlives IV Studio, with its output in a log file.
-export function launch(file, { platform = process.platform, logFile = path.join(os.tmpdir(), 'iv-studio-comfyui.log') } = {}) {
+export function launch(file, { platform = process.platform, memory = null, logFile = path.join(os.tmpdir(), 'iv-studio-comfyui.log') } = {}) {
   if (!file || !fs.existsSync(file)) throw new Error('That ComfyUI launcher no longer exists. Pick it again in Settings → ComfyUI.')
   if (platform === 'darwin' && /\.app$/i.test(file)) {
     // an app bundle opens through Launch Services, as a double-click in Finder does, and outlives IV Studio
@@ -257,7 +258,7 @@ export function launch(file, { platform = process.platform, logFile = path.join(
   }
   if (platform !== 'win32') {
     if (!launchable(platform).test(file)) throw new Error(platform === 'darwin' ? 'Pick ComfyUI.app, a .sh script or ComfyUI’s main.py to start ComfyUI with.' : 'Pick a .sh script or ComfyUI’s main.py to start ComfyUI with.')
-    const [cmd, args] = linuxCommand(file)
+    const [cmd, args] = memory ? [memory.command, memory.args] : linuxCommand(file)
     const log = fs.openSync(logFile, 'a')
     spawn(cmd, args, { cwd: path.dirname(file), detached: true, stdio: ['ignore', log, log] }).unref()
     fs.closeSync(log)
@@ -265,6 +266,34 @@ export function launch(file, { platform = process.platform, logFile = path.join(
   }
   if (!LAUNCHABLE.test(file)) throw new Error('Pick a shortcut, a .bat file or ComfyUI.exe to start ComfyUI with.')
   const q = (s) => `'${s.replace(/'/g, "''")}'`
+  if (memory) {
+    // Start the same portable Python as the recognized batch file. PowerShell
+    // passes one Windows argument string to the exe, never through cmd.exe.
+    const args = memory.args.map(s => '"' + s.replace(/\\+$/, m => m + m) + '"').join(' ')
+    // Keep paths and options out of PowerShell source, including curly quotes.
+    // Limit only the pages resident in RAM for this new child. The process
+    // may still allocate beyond that and Windows can page out cold weights.
+    // A restricted PowerShell or unavailable API leaves cache sizing active.
+    const ps = `
+      $launch = $env:IV_COMFY_START | ConvertFrom-Json
+      $env:IV_COMFY_START = $null
+      $child = Start-Process -FilePath $launch.exe -WorkingDirectory $launch.cwd -ArgumentList $launch.argv -PassThru -WindowStyle Hidden
+      if ($launch.maxResidentBytes -and $child) {
+        try {
+          Add-Type -Namespace Studio -Name Ram -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)] public static extern bool SetProcessWorkingSetSizeEx(IntPtr process, UIntPtr minimum, UIntPtr maximum, uint flags);' -ErrorAction Stop
+          $min = [UIntPtr]::new([uint64]$child.MinWorkingSet.ToInt64())
+          $max = [UIntPtr]::new([uint64]$launch.maxResidentBytes)
+          if (![Studio.Ram]::SetProcessWorkingSetSizeEx($child.Handle, $min, $max, 4)) { exit 2 }
+        } catch { exit 2 }
+      }`
+    const spec = JSON.stringify({ exe: memory.command, cwd: memory.cwd, argv: args, maxResidentBytes: memory.maxResidentBytes })
+    spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+      stdio: 'ignore', windowsHide: true, env: { ...process.env, ...memory.env, IV_COMFY_START: spec }
+    }).on('exit', code => {
+      if (code === 2) console.warn('Windows could not set the ComfyUI working set limit. RAM cache sizing is still active.')
+    }).unref()
+    return
+  }
   const where = /\.lnk$/i.test(file) ? '' : ` -WorkingDirectory ${q(path.dirname(file))}`
   // not detached: a detached (console-less) PowerShell starts nothing. It exits as soon as Start-Process
   // returns, and ComfyUI, started by the shell, outlives it and IV Studio.
@@ -287,7 +316,9 @@ export function linuxCommand(file) {
 // A refused connection comes back at once, so a timeout means it's there: never start a second ComfyUI over it.
 export async function comfyState(url, timeoutMs = 3000) {
   try {
-    const res = await fetch(`${url.replace(/\/$/, '')}/system_stats`, { signal: AbortSignal.timeout(timeoutMs) })
+    const base = url.replace(/\/$/, '')
+    const signal = AbortSignal.timeout(timeoutMs)
+    const res = isLocalUrl(base) ? (await localStats(base, signal)).res : await fetch(base + '/system_stats', { signal })
     return res.ok ? 'up' : 'down'
   } catch (err) {
     return err.name === 'TimeoutError' || err.name === 'AbortError' ? 'busy' : 'down'
@@ -316,7 +347,7 @@ export async function findComfyElsewhere(url, { ports = COMFY_PORTS, timeoutMs =
     .filter((p) => p !== here)
     .map(async (p) => {
       const at = `http://127.0.0.1:${p}`
-      const res = await fetch(`${at}/system_stats`, { signal: AbortSignal.timeout(timeoutMs) })
+      const { res } = await localStats(at, AbortSignal.timeout(timeoutMs))
       const j = await res.json()
       if (!res.ok || !j?.system || !Array.isArray(j.devices)) throw new Error('not ComfyUI')
       return at

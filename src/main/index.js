@@ -7,6 +7,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, pow
 import { attachContextMenu } from './contextmenu'
 import { Higgsfield, KEYS_PAGE as HIGGSFIELD_KEYS_PAGE, normalizeKey as normalizeHiggsfieldKey } from '../service/higgsfield.js'
 import { CLI_PAGE as HIGGSFIELD_CLI_PAGE, findHiggsfieldCli, HiggsfieldPlan } from '../service/higgsfieldcli.js'
+import { memoryLaunch } from '../service/vram'
 import { DriverGpu, gpuFreeReader, gpuReading, isLocalComfy } from '../service/gpustat.js'
 import { ProviderLibrary } from '../service/providerlib.js'
 import { onDisk, posterable, Posters } from '../service/posters.js'
@@ -56,6 +57,7 @@ import { EditGen } from '../service/editgen'
 import { frameOf } from '../service/covers.js'
 import { Productions } from '../service/productions'
 import { Reels } from '../service/reel'
+import { Locations } from '../service/locations'
 import { MusicVideos } from '../service/musicvideo'
 import { TEXT_SIZES, UI_SIZES, zoomFor } from '../service/uisize'
 import { Keyframes } from '../service/keyframes'
@@ -110,6 +112,7 @@ import { SOUND_ENGINE, SOUND_KINDS, SOUND_LIMITS, Sounds } from '../service/soun
 import { STRETCH, STRETCH_KIND_WORDS, checkStretch, landPlaced, placeSound, promptForMedia, soundForStretch, soundWordsFromPrompt } from '../service/soundhere'
 import { Images } from '../service/images'
 import { lineFacts, pictureFacts, songFacts, soundFacts } from '../service/libraryfacts'
+import { libraryFileDelete } from '../service/librarydelete'
 import { RefMods } from '../service/refmods'
 import { Civitai, CIVITAI_SITES, LORA_FAMILIES, LORA_SORTS, LORA_TAGS } from '../service/civitai'
 import { Comfy } from '../service/comfy'
@@ -1316,7 +1319,8 @@ app.whenReady().then(() => {
   handle('providers:status', () => providerLib.status())
   handle('providers:sync', () => providerLib.sync({ force: true }))
   handle('providers:download', (arg) => providerLib.download(arg))
-  handle('providers:hide', (key) => providerLib.hide(key))
+  // A download can complete while the question about a remote item is open.
+  handle('providers:hide', (key, removeFile = true) => providerLib.hide(key, { removeFile }))
   // { on, auto } for one source; turning auto on downloads what's made from then on (the rest keep a Download button)
   handle('providers:setPrefs', (id, patch = {}) => {
     const all = { ...(readSettings(BASE).providerLibrary || {}) }
@@ -1346,6 +1350,9 @@ app.whenReady().then(() => {
     for (const l of voices.lines()) if (fs.existsSync(l.file)) items.push({ key: `line:${l.id}`, type: 'voice', group: 'Voice lines', label: l.text, detail: l.voice, duration: l.duration, at: l.createdAt, file: { path: l.file }, set: `line:${l.id}`, setName: l.text, variant: `Seed ${l.seed}`, rank: 0, ...lineFacts(l) })
     return items.sort((a, b) => String(b.at).localeCompare(String(a.at)))
   }
+  const libraryFiles = libraryFileDelete({ libraryItems, studio, images, edits, clipfx, providerLib })
+  handle('library:prepareDeleteFile', (request) => libraryFiles.prepare(request))
+  handle('library:deleteFile', (answer) => libraryFiles.finish(answer))
   handle('library:all', () => {
     providerLib.sync().catch(() => {}) // a provider's newest renders arrive a moment later (library:providers)
     return libraryItems().map((i) => (i.file?.path && describer ? { ...i, about: describer.about(i.file.path) } : i))
@@ -2676,6 +2683,8 @@ app.whenReady().then(() => {
     const { comfyApiKey, cloudToken, civitaiKey, cloud, target, cloudProvider, runpod, runpodKey, runpodToken, comfyCloudKey: _ck, comfycloud, hfToken: _hf, hfTokenAt: _hfAt, openaiKey: _ok, openaiHeaders: _oh, openaiUnloadKey: _ouk, providerLibrary: _pl, openrouterKey: _ork, falKey: _fk, higgsfieldKey: _hk, incognito: _inc, incognitoTicket: _it, ivCloudToken: _ivt, ivcloud: _ivc, ...safe } = patch || {}
     // the Incognito guard's settings change only through its own calls (guard:setOptions, guard:setPin ...)
     for (const k of GUARD_KEYS) delete safe[k]
+    if ('autoVram' in safe) safe.autoVram = safe.autoVram !== false
+    if ('autoRam' in safe) safe.autoRam = safe.autoRam !== false
     if ('openaiUrl' in safe) {
       try {
         safe.openaiUrl = normalizeApiBase(safe.openaiUrl)
@@ -2875,6 +2884,7 @@ app.whenReady().then(() => {
   let comfyWait = null // the AbortController of startComfy's wait (comfy:stopWaiting, GitHub #50)
   const launchMarker = () => path.join(BASE, 'comfy-launch.json')
   const launcherOf = launcherFor
+  const planMemory = (file, settings) => memoryLaunch(file, settings, driverGpu, { readLink: p => shell.readShortcutLink(p) })
   // This PC's ComfyUI is hung (comfylauncher.js hungComfy): its address refuses connections while its process, running
   // for a while and not just launched by IV Studio, is still there. { pid, minutes, proc } or null.
   // IV_STUDIO_HUNG_AFTER_MS shortens the wait for the window check only.
@@ -2902,8 +2912,17 @@ app.whenReady().then(() => {
       send('comfy:state', { state: 'starting', detail: joining ? 'ComfyUI is already starting' : path.basename(file) })
       try {
         if (!joining) {
+          const { plan, budget, ram } = await planMemory(file, s)
+          if (plan && await comfyUp(s.comfyUrl)) {
+            send('comfy:state', { state: 'up', detail: 'ComfyUI is already running.' })
+            return { seconds: 0, already: true }
+          }
           noteLaunch(marker, file)
-          launchComfy(file, { logFile: path.join(DATA, 'comfyui.log') })
+          launchComfy(file, { memory: plan, logFile: path.join(DATA, 'comfyui.log') })
+          if (budget || ram) {
+            const detail = [budget && `${budget.reserve} GB VRAM on ${budget.name}`, ram && `${ram.reserve} GB system RAM`].filter(Boolean).join(' · ')
+            send('comfy:state', { state: 'starting', detail: `Memory targets · ${detail}` })
+          }
         }
         comfyWait = new AbortController()
         const up = { ...(await waitUp(s.comfyUrl, { signal: comfyWait.signal })), joined: joining }
@@ -2925,10 +2944,12 @@ app.whenReady().then(() => {
     fs.rmSync(launchMarker(), { force: true })
     return { stopped: true, message: STOPPED_WAITING }
   })
-  handle('comfy:launcher', () => {
+  handle('comfy:launcher', async () => {
     const s = readSettings(BASE)
     const folder = s.comfyFolder && fs.existsSync(s.comfyFolder) ? s.comfyFolder : null
-    return { chosen: s.comfyLauncher || null, using: launcherOf(s), folder, inFolder: folder ? launchersIn(folder) : [], found: findLaunchers(), autoStart: s.comfyAutoStart !== false, local: isLocalUrl(s.comfyUrl) && s.target !== 'cloud', starting: !!comfyStarting }
+    const using = launcherOf(s)
+    const { budget, reason, ram, ramReason } = await planMemory(using, s)
+    return { memory: { budget, reason, ram, ramReason }, chosen: s.comfyLauncher || null, using, folder, inFolder: folder ? launchersIn(folder) : [], found: findLaunchers(), autoStart: s.comfyAutoStart !== false, local: isLocalUrl(s.comfyUrl) && s.target !== 'cloud', starting: !!comfyStarting }
   })
   handle('comfy:chooseLauncher', async () => {
     const filters =
@@ -2993,8 +3014,7 @@ app.whenReady().then(() => {
         return { restarted: true, via: 'hung', seconds }
       }
       if (!force) {
-        const q = await fetch(`${s.comfyUrl}/queue`, { signal: AbortSignal.timeout(8000) }).then((r) => r.json()).catch(() => null)
-        const busy = (q?.queue_running?.length || 0) + (q?.queue_pending?.length || 0)
+        const busy = await new Comfy(s.comfyUrl).queueSize({ timeout: 8000 })
         if (busy) {
           const err = new Error(`ComfyUI is working on ${busy} job${busy === 1 ? '' : 's'}. Restarting stops ${busy === 1 ? 'it' : 'them'}.`)
           err.code = 'busy'
@@ -3206,10 +3226,7 @@ app.whenReady().then(() => {
     isLocal: (url) => readSettings(BASE).target !== 'cloud' && isLocalUrl(url),
     launcher: () => launcherFor(readSettings(BASE)),
     folder: comfyFolder,
-    idle: async () => {
-      const q = await fetch(`${studio.comfy.url}/queue`, { signal: AbortSignal.timeout(8000) }).then((r) => r.json())
-      return !(q.queue_running?.length || q.queue_pending?.length)
-    },
+    idle: async () => (await studio.comfy.queueSize({ timeout: 8000 })) === 0,
     auto: () => readSettings(BASE).comfyAutoCheck !== false,
     dataDir: DATA,
     onChange: (v) => send('comfy:updates', v)
@@ -3954,6 +3971,9 @@ app.whenReady().then(() => {
   handle('sequences:linkRun', (id, opts) => studio.linkShotRun(id, opts))
   // Music video: a song cut into scenes on its bars, each an H3 shot on its own stretch of the song, laid over the
   // song as an edit (Workflows → Music video; src/service/musicvideo.js)
+  const locations = new Locations(DATA)
+  handle('locations:list', () => locations.list())
+  handle('locations:save', params => locations.save(params))
   const musicVideos = new MusicVideos({ dataDir: DATA, studio: () => studio, edits, queue: () => queueRef.q, ask: async (req) => askWriter(writerNow(), { ...req, cpu: await busyGpu() }) })
   const mvWriter = (request) => {
     // Music video's own writer (its menu), else Settings → Prompt writer's
@@ -3977,6 +3997,8 @@ app.whenReady().then(() => {
   handle('mv:queuePaid', (id, opts) => musicVideos.queuePaid(id, opts))
   handle('mv:write', (id, opts) => musicVideos.writePrompts(id, opts, mvWriter))
   handle('mv:assemble', (id, opts) => musicVideos.assemble(id, opts))
+  handle('mv:chooseFinal', (id,sid,candidate) => musicVideos.chooseFinal(id,sid,candidate))
+  handle('mv:chooseHunt', (id, sid, preview) => musicVideos.chooseHunt(id, sid, preview))
   handle('mv:addRef', (id, ref) => (musicVideos.addRef(id, ref), musicVideos.view(id)))
   handle('mv:updateRef', (id, refId, patch) => (musicVideos.updateRef(id, refId, patch), musicVideos.view(id)))
   handle('mv:removeRef', (id, refId) => (musicVideos.removeRef(id, refId), musicVideos.view(id)))
@@ -4193,8 +4215,11 @@ app.whenReady().then(() => {
     trash: bulkTrash,
     busyJobs: () => runQueue.list().filter((i) => QUEUE_OPEN.includes(i.status)).flatMap((i) => [i.jobId, i.input?.jobId, i.projectId, i.input?.projectId].filter(Boolean))
   })
+  handle('training:recycleEpoch', (id, epoch) => trainings.recycleEpoch(id, epoch, bulkTrash))
   handle('space:measure', ({ days } = {}) => space.measure({ days, onProgress: (p) => send('space:progress', p) }))
   handle('space:stop', () => space.stop())
+  handle('space:watch', opts => space.watch(opts))
+  handle('space:take', (id, candidate) => space.removeTake(id, candidate))
   handle('space:plan', ({ list, days, projectId } = {}) => space.plan(list, { days, projectId }))
   handle('space:clear', ({ list, days, projectId, keys } = {}) => space.clear(list, { days, projectId, keys }))
   // after a restart, the runs already started are followed again
@@ -4311,6 +4336,14 @@ app.whenReady().then(() => {
     if (!['seedance', 'magi2', 'happywan', 'kling45', 'muse2'].includes(studio.getJob(opts.jobId)?.plan?.engine) || opts.way === 'local') await freeVoices()
     const job = await studio.finishCandidate(opts)
     pending.add(job.id)
+    return job
+  })
+  handle('jobs:recheck', async (id) => {
+    const job = await studio.refreshJob(id)
+    send('jobs:update', job)
+    if (!['success', 'error', 'cancelled'].includes(job.status)) pending.add(id)
+    if (job.enhanceJob) pending.add(job.enhanceJob)
+    if (job.autoFinishJob) pending.add(job.autoFinishJob)
     return job
   })
   handle('jobs:watch', (ids) => {

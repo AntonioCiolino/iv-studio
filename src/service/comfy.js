@@ -8,6 +8,8 @@ import { posixModelNames } from './remote.js'
 import { checkH3Terms } from './terms.js'
 import { savesOf } from './volumerescue.js'
 import { checkLocalOnly } from './localonly.js'
+import { isLocalUrl } from './comfylauncher.js'
+import { localStats } from './comfyapi.js'
 
 // Which MiniMax H3 model a graph loads: 'image' (H3 Image's diffusion model), 'video' (H3, its distills and LoRA
 // builds) or null. Read from the diffusion model loaders' file names (UNETLoader and the like), so the text encoder and
@@ -163,16 +165,42 @@ export class Comfy {
     }
   }
 
+  // Keep the configured address (and /ws) intact. Never reuse the prefix on
+  // another connection, a cloud provider, or a third-party extension route.
+  get apiUrl() {
+    return !this.remote && this.apiAt === this.url ? this.url + '/api' : this.url
+  }
+
   async once(route, { method = 'GET', body, json, timeout = 15000 } = {}) {
     const ctl = new AbortController()
     const t = setTimeout(() => ctl.abort(), timeout)
     try {
-      const res = await fetch(this.url + route, {
-        method,
-        signal: ctl.signal,
-        headers: this.headers(json !== undefined ? { 'Content-Type': 'application/json' } : {}),
-        body: json !== undefined ? JSON.stringify(json) : body
-      })
+      let res
+      const base = this.url
+      // Startup and update checks can read the queue before setup has run.
+      // Discover the prefix with a read-only request under the same timeout.
+      const coldQueue = route === '/queue' && this.statsAt !== base
+      if (method === 'GET' && (route === '/system_stats' || coldQueue) && !this.remote && isLocalUrl(base)) {
+        const stats = await localStats(base, ctl.signal)
+        if (stats.res.ok && this.url === base) {
+          this.statsAt = base
+          this.apiAt = stats.api === base ? null : base
+        }
+        if (route === '/system_stats') res = stats.res
+        else {
+          await stats.res.body?.cancel()
+          if (this.url !== base || this.remote) throw new Error('ComfyUI changed during the queue check. Try again.')
+        }
+      }
+      if (!res) {
+        const core = /^\/(?:queue|history|object_info|prompt|free|interrupt|upload\/image)(?:[/?]|$)/.test(route)
+        res = await fetch((core ? this.apiUrl : base) + route, {
+          method,
+          signal: ctl.signal,
+          headers: this.headers(json !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          body: json !== undefined ? JSON.stringify(json) : body
+        })
+      }
       const text = await res.text()
       if (!res.ok) {
         let detail = text
@@ -202,7 +230,14 @@ export class Comfy {
   // A ComfyUI loading a big model or rendering can hold its server up for many seconds (much longer when it's short on
   // memory), so readiness checks wait 20 s; the title bar's meter asks with a short timeout and just skips a beat.
   systemStats = ({ timeout = 20000 } = {}) => this.req('/system_stats', { timeout })
-  queue = () => this.req('/queue')
+  queue = ({ timeout = 15000 } = {}) => this.req('/queue', { timeout })
+
+  // Missing queue information must not give a restart or update the all-clear.
+  async queueSize(opts) {
+    const q = await this.queue(opts)
+    if (!Array.isArray(q?.queue_running) || !Array.isArray(q?.queue_pending)) throw new Error('Could not verify the ComfyUI queue. Check ComfyUI and try again.')
+    return q.queue_running.length + q.queue_pending.length
+  }
   // Comfy Cloud keeps ComfyUI's history shape under history_v2 (its /jobs is the newer form)
   history = (id) => this.req(this.hosted ? `/history_v2/${id}` : `/history/${id}`)
   objectInfo = (cls) => (this.prep ? this.prep.objectInfo(cls) : this.realObjectInfo(cls))

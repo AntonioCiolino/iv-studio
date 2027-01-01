@@ -2010,11 +2010,14 @@ const ratioOf = (aspect) => {
 function CastNote({ lead, others, mode, faceOf }) {
   const first = (c) => c.name.split(' ')[0]
   const list = (cs) => (cs.length > 1 ? `${cs.slice(0, -1).map(first).join(', ')} and ${first(cs[cs.length - 1])}` : first(cs[0]))
-  const faceless = others.filter((c) => !faceOf(c))
-  const pictured = others.filter((c) => faceOf(c))
+  const references = others.filter(c=>c.refmod && !c.lora)
+  const rest = others.filter(c=>!references.includes(c))
+  const faceless = rest.filter((c) => !faceOf(c))
+  const pictured = rest.filter((c) => faceOf(c))
   return (
     <p className="dim small engine-note cast-note">
       {lead ? `${first(lead)} leads, with their trained look. ` : ''}
+      {references.length > 0 && <span>RefMods attached automatically for {list(references)}. </span>}
       {pictured.length > 0 && (mode === 'frames' || mode === 'continue' ? `${list(pictured)} ${pictured.length > 1 ? 'are' : 'is'} written as words: ${mode === 'frames' ? 'First / last frame' : 'Continue'} mode can't attach their pictures. Use References mode to keep their look. ` : `${list(pictured)} ${pictured.length > 1 ? 'come' : 'comes'} along as ${pictured.length > 1 ? 'their face pictures' : 'their face picture'}, so the shot renders in References mode. `)}
       {faceless.length > 0 && `${list(faceless)} ${faceless.length > 1 ? 'have' : 'has'} no face picture, so H3 will imagine them.`}
     </p>

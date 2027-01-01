@@ -553,7 +553,7 @@ input.mini {
   gap: 4px;
   justify-items: start;
 }
-.live-frame img {
+.live-frame :is(img, video) {
   max-width: 448px;
   max-height: 300px;
   border-radius: 4px;
@@ -563,7 +563,7 @@ input.mini {
 .live-frame.compact {
   margin-top: 6px;
 }
-.live-frame.compact img {
+.live-frame.compact :is(img, video) {
   max-width: 100%;
   max-height: 96px;
 }
@@ -4029,6 +4029,8 @@ div.workflow-card.wf-card:has(.workflow-open:focus-visible) {
 }
 .confirm-details dd {
   margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .modal.confirm .modal-foot {
   margin-top: 10px;
@@ -5367,13 +5369,14 @@ div.workflow-card.wf-card:has(.workflow-open:focus-visible) {
   background: rgba(8, 6, 7, 0.9);
   display: grid;
   place-items: center;
-  padding: 24px;
   animation: viewer-fade 0.16s ease-out;
 }
 .viewer {
-  width: min(1440px, 100%);
-  height: min(880px, calc(100vh - 48px));
+  width: 100%;
+  height: 100%;
+  min-height: 0;
   display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   /* the side panel holds the render's details as well as its versions: a little wider on wide windows */
   grid-template-columns: minmax(0, 1fr) clamp(320px, 26vw, 400px);
   background: var(--ink);
@@ -5382,6 +5385,31 @@ div.workflow-card.wf-card:has(.workflow-open:focus-visible) {
   overflow: hidden;
   animation: viewer-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
+.viewer-toolbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--ink-2);
+}
+.viewer-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.viewer-count { color: var(--paper-dim); font-variant-numeric: tabular-nums }
+.viewer-toolbar button { flex: none }
+.viewer-toolbar .viewer-permanent { color: var(--pink); border-color: rgba(var(--accent-rgb), 0.4) }
+.viewer-toolbar .viewer-permanent:hover { color: var(--paper); background: var(--red) }
+.viewer.viewer-wide { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) }
+.viewer-side[hidden] { display: none }
+.viewer-wide .viewer-stage { padding: 0 }
 @keyframes viewer-fade {
   from { opacity: 0 }
 }
@@ -5395,7 +5423,7 @@ div.workflow-card.wf-card:has(.workflow-open:focus-visible) {
   height: 100%;
   display: grid;
   place-items: center;
-  padding: 20px 64px;
+  padding: 8px;
   background: radial-gradient(ellipse at 50% 45%, rgba(255, 255, 255, 0.035), transparent 70%), #0c0a0b;
   container-type: size;
 }
@@ -5617,15 +5645,14 @@ div.workflow-card.wf-card:has(.workflow-open:focus-visible) {
 @media (max-width: 900px) {
   .viewer {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(240px, 1fr) auto;
-    height: calc(100vh - 32px);
+    grid-template-rows: auto minmax(0, 1fr) auto;
   }
-  .viewer-backdrop { padding: 16px }
-  .viewer-stage { padding: 12px 52px }
+  .viewer-toolbar { gap: 6px; padding: 8px }
+  .viewer-count { display: none }
   .viewer-side {
     border-left: 0;
     border-top: 1px solid var(--line);
-    max-height: 46vh;
+    max-height: 36vh;
   }
   .viewer-actions { margin-top: 0 }
   .viewer-keys { display: none }
@@ -6253,7 +6280,7 @@ button.nav-update:hover {
   overflow: hidden;
   background: #000;
 }
-.live-pip-pic img {
+.live-pip-pic :is(img, video) {
   position: absolute;
   inset: 0;
   width: 100%;

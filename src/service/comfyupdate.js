@@ -206,8 +206,7 @@ export async function checkUpdates(comfy, { desktop = false, listen = listenChec
 
 // Nothing may be rendering or queued on ComfyUI, and Manager's own queue must be idle.
 export async function ensureIdle(comfy) {
-  const q = await managerReq(comfy, '/queue')
-  if (q.queue_running?.length || q.queue_pending?.length) throw fail('rendering')
+  if (await comfy.queueSize()) throw fail('rendering')
   const s = await managerReq(comfy, '/manager/queue/status')
   if (s.is_processing) throw fail('busy')
 }
@@ -298,7 +297,7 @@ export async function restart(comfy, { up = comfyUp, wait = waitUp, downTimeoutM
     await new Promise((r) => setTimeout(r, every))
   }
   await wait(comfy.url)
-  const stats = await managerReq(comfy, '/system_stats')
+  const stats = await comfy.systemStats({ timeout: 15000 })
   return { version: stats.system?.comfyui_version || null }
 }
 

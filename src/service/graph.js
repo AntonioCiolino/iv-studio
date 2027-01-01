@@ -41,6 +41,25 @@ export function buildPrompt(template, meta, on, values = {}) {
   return g
 }
 
+// BasicGuider is stateful during sampling. Keep the model, order, strengths and
+// seeds identical, but give every extra take a fresh RefMod application and guider.
+export function separateRefModTakes(graph) {
+  if (graph['1103']?.class_type !== 'MiniMaxH3RefModApply' || graph['14']?.inputs?.conditioning?.[0] !== '1103') return graph
+  for (const [sampler, apply, guide] of [['115', '11103', '11014'], ['125', '12103', '12014']]) {
+    if (graph[sampler]?.inputs?.guider?.[0] !== '14') continue
+    if (graph[apply] || graph[guide]) throw new Error('Conflicting RefMod take nodes')
+    graph[apply] = structuredClone(graph['1103'])
+    // Comfy's execution cache keys on inputs, not node ids. Differentiate
+    // the inactive subset limit only when scrambling is off (shuffle keeps all).
+    const args = graph[apply].inputs
+    if (args.scramble_seed === -1 && args.scramble_mode === 'shuffle' && args.scramble_keep === 1) args.scramble_keep = sampler === '115' ? 2 : 3
+    graph[guide] = structuredClone(graph['14'])
+    graph[guide].inputs.conditioning = [apply, 0]
+    graph[sampler].inputs.guider = [guide, 0]
+  }
+  return graph
+}
+
 // Dangling links or groups that do not exist mean the template and the code disagree; fail loudly.
 export function checkPrompt(g) {
   const problems = []

@@ -41,7 +41,7 @@ const SECTIONS = [
   ['access', 'Accessibility', 'text size colour color accent contrast motion interface'],
   ['voicetyping', 'Voice typing', 'mic microphone speech talk dictation keys'],
   ['topbar', 'Top bar', 'title bar chat gpu ram meter cloud cost'],
-  ['comfy', 'ComfyUI', 'address port start localhost'],
+  ['comfy', 'ComfyUI', 'address port start localhost gpu memory vram reserve'],
   ['folders', 'Folders', 'videos output renders save'],
   ['incoglock', 'Incognito lock', 'pin windows hello screen share panic key idle'],
   ['data', 'Data folder', 'move drive projects'],
@@ -566,10 +566,13 @@ function ComfyCard({ n, settings, setSettings, notify, recheck, comfyUp, comfyBu
   const [l, setL] = useState(null)
   useEffect(() => setUrl(settings.comfyUrl), [settings.comfyUrl])
   useEffect(() => {
-    window.ivstudio.comfy.launcher().then(setL).catch(() => {})
-  }, [settings.comfyUrl, settings.comfyLauncher])
+    let active = true
+    window.ivstudio.comfy.launcher().then(result => { if (active) setL(result) }).catch(() => {})
+    return () => { active = false }
+  }, [settings.comfyUrl, settings.comfyLauncher, settings.comfyFolder, settings.autoVram, settings.autoRam, settings.target, comfyUp])
   async function saveUrl() {
     try {
+      if (/-8189\.proxy\.runpod\.net(?:[/:?#]|$)/i.test(url.trim())) throw new Error('This is a private IV Studio pod. Choose Cloud → RunPod, then set Render on to The cloud. Studio handles authentication automatically.')
       setSettings(await window.ivstudio.settings.set({ comfyUrl: url.trim() }))
       recheck()
     } catch (err) {
@@ -599,6 +602,7 @@ function ComfyCard({ n, settings, setSettings, notify, recheck, comfyUp, comfyBu
     >
       <SetField label="Address" hint="Where ComfyUI answers, such as localhost:8188 (portable) or localhost:8000 (the Desktop app). Typing http:// is optional.">
         <div className="set-inline grow">
+          {/-8189\.proxy\.runpod\.net(?:[/:?#]|$)/i.test(url) && <span className="small" role="status">Use Cloud → RunPod for this pod. Studio supplies its token automatically.</span>}
           <input value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && url.trim() !== settings.comfyUrl && saveUrl()} />
           <button className="btn btn-small" disabled={url.trim() === settings.comfyUrl} onClick={saveUrl}>
             Save
@@ -632,7 +636,7 @@ function ComfyCard({ n, settings, setSettings, notify, recheck, comfyUp, comfyBu
               </select>
             </SetField>
           )}
-          <SetField label="Start it with" hint={linux ? 'A .sh script beside ComfyUI, or its main.py with its own venv’s Python. Its output goes to comfyui.log in IV Studio’s data folder.' : 'The same shortcut or .bat you’d double-click, so ComfyUI starts with your own settings in its own window.'}>
+          <SetField label="Start it with" hint={linux ? 'A .sh script beside ComfyUI, or its main.py with its own venv’s Python. Its output goes to comfyui.log in IV Studio’s data folder.' : 'Choose the same shortcut or .bat you’d double-click to start ComfyUI.'}>
             <div className="set-inline grow">
               <SetPath path={l.using} empty="No launcher found" />
               <button className="btn btn-small" onClick={choose}>
@@ -652,6 +656,39 @@ function ComfyCard({ n, settings, setSettings, notify, recheck, comfyUp, comfyBu
               </div>
             )}
           </SetField>
+          {l.memory?.reason !== 'external' && (
+            <SetField label="GPU memory" hint="Applies the next time IV Studio starts ComfyUI. Your start file stays unchanged.">
+              <SetSwitch checked={settings.autoVram !== false} onChange={on => set({ autoVram: on })}>
+                Automatically reserve VRAM for rendering
+              </SetSwitch>
+              <p className="small dim set-plain" role="status">
+                {settings.autoVram === false ? 'Using the GPU settings in your start file.'
+                  : l.memory?.budget ? `${l.memory.budget.name} · ${l.memory.budget.total} GB. ${comfyUp ? `Target reserve next time Studio starts ComfyUI is ${l.memory.budget.target} GB.` : `Estimated reserve is ${l.memory.budget.reserve} GB.`} Studio checks free memory at launch and keeps a larger existing reserve.`
+                  : l.memory?.reason === 'busy' ? (comfyUp ? 'Studio will check free memory at the next launch.' : 'Less than 1 GB free. Close GPU-heavy apps before starting ComfyUI.')
+                  : l.memory?.reason === 'custom' ? 'Your launcher has a custom memory mode. Studio leaves it in control.'
+                  : l.memory?.reason === 'gpu' ? 'No single NVIDIA GPU identified. Using your usual GPU settings.'
+                  : 'Use a standard NVIDIA portable start file or Linux main.py for automatic VRAM. This launcher keeps its own settings.'}
+              </p>
+            </SetField>
+          )}
+          {l.memory?.reason !== 'external' && (
+            <SetField label="System memory" hint="Applies the next time Studio starts ComfyUI. Large models may load more slowly.">
+              <SetSwitch checked={settings.autoRam !== false} onChange={on => set({ autoRam: on })}>
+                Automatically leave RAM for other apps
+              </SetSwitch>
+              <p className="small dim set-plain" role="status">
+                {settings.autoRam === false ? 'Using the RAM settings in your start file.'
+                  : l.memory?.ram ? (comfyUp
+                    ? `${l.memory.ram.total} GB installed. Studio will check available RAM at the next start.`
+                    : `${l.memory.ram.free} of ${l.memory.ram.total} GB available. ComfyUI will aim to keep ${l.memory.ram.reserve} GB free.${l.memory.ram.resident ? ` Windows will aim to keep ComfyUI within ${l.memory.ram.resident} GB of physical RAM.` : ''}`)
+                  : l.memory?.ramReason === 'busy' ? (comfyUp ? 'Studio will check RAM at the next start.' : 'Less than 3 GB available. Close memory-heavy apps before starting ComfyUI.')
+                  : (l.memory?.ramReason || l.memory?.reason) === 'custom' ? 'Your start file already controls memory use. Studio keeps those settings.'
+                  : l.memory?.ramReason === 'unsupported' ? 'This ComfyUI version does not support automatic RAM caching.'
+                  : l.memory?.ramReason === 'unavailable' ? 'Available RAM could not be measured. Using your usual settings.'
+                  : 'Use a standard portable start file or Linux main.py for automatic RAM sizing.'}
+              </p>
+            </SetField>
+          )}
           <SetField label="On open" hint="ComfyUI keeps running after IV Studio closes.">
             <SetSwitch checked={settings.comfyAutoStart !== false} onChange={(on) => set({ comfyAutoStart: on })}>
               Start ComfyUI when IV Studio opens, if it isn’t running already

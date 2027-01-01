@@ -169,5 +169,10 @@ await ok('notice: an update made from Settings (not with IV Studio) says nothing
   assert.equal(make({ dataDir }).u.notice(), null)
 })
 
+await ok('package only compiled app trees, even when local test profiles are under out', () => {
+  const { build } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.deepEqual(build.files, ['out/main/**/*', 'out/preload/**/*', 'out/renderer/**/*', 'package.json'])
+})
+
 console.log(`\n${n - failed} of ${n} passed`)
 if (failed) process.exit(1)

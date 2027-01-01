@@ -6,6 +6,7 @@
 //   3 Train   Fizgig on the user's own Modal account (resources/cloud/train_app.py), with a cost estimate first.
 //   4 Pick    checkpoints rendered side by side on one seed; the chosen one becomes a character.
 // Captions never describe the face or voice: whatever isn't described binds to the trigger word.
+import { plainFileUnder } from './space.js'
 import { notOnIvCloud } from './ivcloudgates.js'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -1499,6 +1500,24 @@ export class Trainings {
     t.scoredAt = now()
     return this.write(t)
   }
+  // Only local trainer originals, never an installed LoRA, remote volume,
+  // most recent checkpoint (resume), or the person's selected revision.
+  async recycleEpoch(id, epoch, trash) {
+    if (typeof id !== 'string' || !/^[\w-]+$/.test(id) || !Number.isInteger(epoch)) throw new Error('Choose a checkpoint.')
+    const t = this.get(id)
+    if (t.id !== id || t.train?.where !== 'local' || t.train.state !== 'done' || this.localRuns.has(id) || this.runs.has(id)) throw new Error('Wait for the local training run to finish.')
+    const c = t.checkpoints.find(x=>x.epoch === epoch)
+    if (!c || epoch === t.chosenEpoch || epoch >= Math.max(...t.checkpoints.map(x=>x.epoch))) throw new Error('Studio keeps the chosen and latest checkpoints.')
+    if (!/^[^/\\:]+-\d{6}\.safetensors$/i.test(c.file) || !/^[^/\\:]+$/.test(t.train.name) || /^\.{1,2}$/.test(t.train.name)) throw new Error('Invalid checkpoint name.')
+    const file = path.join(this.localRoot(t),'loras',c.file)
+    if (!await plainFileUnder(file,this.dir)) throw new Error('The original checkpoint is unavailable or linked. No file was moved.')
+    await trash(file)
+    const fresh = this.get(id)
+    fresh.checkpoints = fresh.checkpoints.filter(x=>x.file!==c.file)
+    fresh.tests = fresh.tests.filter(x=>x.epoch!==epoch)
+    return this.write(fresh)
+  }
+
   async listCheckpoints(id) {
     const t = this.get(id)
     if (t.train?.where === 'local' || t.train?.where === 'runpod') {

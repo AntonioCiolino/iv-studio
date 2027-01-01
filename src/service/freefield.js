@@ -242,6 +242,16 @@ export class FreefieldApps {
     return { deleted: id }
   }
 
+  // The viewer deletes one output. An effect can also have other clips and stills.
+  deleteVideo(id, file) {
+    const runs = this.runs()
+    const run = runs.find(r => r.id === id)
+    if (run?.status !== 'success' || !run.files.some(f => f.kind === 'video' && f.file === file)) throw new Error('That effect video is no longer available.')
+    fs.unlinkSync(file)
+    run.files = run.files.filter(f => f.file !== file)
+    fs.writeFileSync(this.runsFile(), JSON.stringify(runs.filter(r => r !== run || run.files.length), null, 1))
+  }
+
   meta(fx) {
     const spec = CLIP_FX[fx]
     if (!spec) throw new Error(`Unknown effect "${fx}". One of: ${Object.keys(CLIP_FX).join(', ')}.`)

@@ -222,7 +222,7 @@ export function usesOf(records) {
 }
 
 // The data folder's JSON records that can name a render (see SKIP_DIRS), read without following links.
-async function recordsIn(dir, { signal } = {}) {
+async function recordsIn(dir, { signal, reviewTakes = false } = {}) {
   const out = []
   const visit = async (d, rel) => {
     if (signal?.stopped) throw new Stopped()
@@ -237,7 +237,7 @@ async function recordsIn(dir, { signal } = {}) {
       if (!st.isFile() || !/\.json$/i.test(name) || st.size > USES_LIMIT) continue
       if (!rel && SKIP_FILES.has(name.toLowerCase())) continue
       const value = await readJson(p)
-      if (value != null) out.push({ value, ids: rel.split('/')[0].toLowerCase() !== 'projects' })
+      if (value != null) out.push({ value, ids: rel.split('/')[0].toLowerCase() !== 'projects' && !(reviewTakes && rel === 'musicvideos') })
     }
   }
   await visit(dir, '')
@@ -542,7 +542,7 @@ export class Space {
     return { list, days: Number(days) || DEFAULT_DAYS, projectId, items: pub, count: pub.length, bytes: pub.reduce((n, x) => n + x.size, 0) }
   }
 
-  async candidates(list, { days = DEFAULT_DAYS, projectId = null } = {}) {
+  async candidates(list, { days = DEFAULT_DAYS, projectId = null, single = null } = {}) {
     if (!LISTS.includes(list)) throw new Error('Not a clean-up this page has.')
     if (list === 'project' && !projectId) throw new Error('Which shot?')
     const ix = await this.index()
@@ -557,7 +557,14 @@ export class Space {
     if (list === 'orphans') {
       for (const o of ix.orphans) if (!o.fresh) items.push({ key: `o:${keyOf(o.path)}`, path: o.path, home: ix.root, name: path.basename(o.path), where: where(o.path), shot: 'A deleted shot or sequence', size: o.size, age: age(o.mtimeMs), why: 'Left behind', refs: [] })
     } else {
+      if (single) ix.uses = usesOf(await recordsIn(ix.content, {reviewTakes:true}))
       for (const r of this.classify(ix, { days })) {
+        if (single) {
+          if (r.keep || r.kind !== 'preview' || r.refs.length !== 1 || r.jobIds[0] !== single.id || r.candidate !== single.candidate || r.projectId !== projectId) continue
+          if (ix.jobs.some(j=>j.parent===single.id && (!j.plan?.finish?.candidate || Number(j.plan.finish.candidate)===single.candidate))) continue
+          items.push({...r,key:'pick:'+single.id+':'+single.candidate,name:path.basename(r.path)})
+          continue
+        }
         if (r.kind !== 'preview' || r.keep) continue
         if (projectId && r.projectId !== projectId) continue
         const take = list === 'losingTakes' ? r.losing : list === 'oldPreviews' ? r.old : r.losing || r.old
@@ -570,17 +577,36 @@ export class Space {
     return { ix, items }
   }
 
+  async watch({list, days, projectId, key}) {
+    const {items} = await this.candidates(list,{days,projectId})
+    const row = items.find(i=>i.key===key)
+    if (!row || !/\.(mp4|webm|mov|m4v)$/i.test(row.name) || !await plainFileUnder(row.path,row.home)) throw new Error('Video not available. Refresh the list.')
+    return row.path
+  }
+
+  // Only an explicitly selected, unpicked output. Music video hunt records
+  // keep the parent job id for history, but are not a use of every take.
+  async removeTake(id, candidate) {
+    const job = this.studio.getJob(id,{refresh:false})
+    if (!job?.projectId || !Number.isInteger(candidate)) throw new Error('Choose a local take.')
+    const key = 'pick:' + id + ':' + candidate
+    const result = await this.clear('project',{projectId:job.projectId,keys:[key],single:{id,candidate}})
+    if (!result.moved) throw new Error(result.failed[0]?.error || 'Kept this take. It may be in use, finished, still rendering, shared or unavailable locally.')
+    return result
+  }
+
   // Moves what plan() listed to the Recycle Bin. keys: the plan's keys the person saw; only those of them that are
   // still on the fresh list go (anything that changed since, picked or put on a timeline, stays). Each file is checked
   // again right before it goes. Returns { moved, bytes, failed: [{ name, error }], skipped }.
-  async clear(list, { days = DEFAULT_DAYS, projectId = null, keys = [] } = {}) {
+  async clear(list, { days = DEFAULT_DAYS, projectId = null, keys = [], single = null } = {}) {
     if (typeof this.trash !== 'function') throw new Error('Clearing isn’t available here.')
     if (this.clearing) throw new Error('A clean-up is still going. Wait for it to finish.')
     this.clearing = true
     try {
       const want = new Set((Array.isArray(keys) ? keys : []).map(String))
-      const { ix, items } = await this.candidates(list, { days, projectId })
+      const { ix, items } = await this.candidates(list, { days, projectId, single })
       const go = items.filter((i) => want.has(i.key))
+      if (single && go.length !== 1) throw new Error('This take is protected or unavailable. Finished and in-use takes stay in Studio.')
       const out = { moved: 0, bytes: 0, failed: [], skipped: want.size - go.length }
       const gone = new Map() // job id -> norm paths that went
       for (const it of go) {

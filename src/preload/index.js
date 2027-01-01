@@ -23,7 +23,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
   // The IV Newsletter signup (src/service/newsletter.js)
   newsletter: { status: call('newsletter:status'), join: call('newsletter:join'), closeCard: call('newsletter:closeCard'), openPage: call('newsletter:openPage') },
   // Settings → Space (src/service/space.js): where the disk went and the clean-ups
-  space: { measure: call('space:measure'), stop: call('space:stop'), plan: call('space:plan'), clear: call('space:clear'), onProgress: on('space:progress') },
+  space: { watch: call('space:watch'), take: call('space:take'), measure: call('space:measure'), stop: call('space:stop'), plan: call('space:plan'), clear: call('space:clear'), onProgress: on('space:progress') },
   data: { info: call('data:info'), size: call('data:size'), choose: call('data:choose'), move: call('data:move'), restart: call('data:restart'), removeOld: call('data:removeOld'), open: call('data:open'), onProgress: on('data:progress') },
   learn: { openGuide: call('learn:openGuide') },
   // Report a problem (src/service/report.js): make shows the text; save and copy use that same text
@@ -187,6 +187,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
     get: call('training:get'),
     save: call('training:save'),
     delete: call('training:delete'),
+    recycleEpoch: call('training:recycleEpoch'),
     designFaces: call('training:designFaces'),
     pickFace: call('training:pickFace'),
     designScenes: call('training:designScenes'),
@@ -254,7 +255,8 @@ contextBridge.exposeInMainWorld('ivstudio', {
     make: call('reels:make')
   },
   // Music video (src/service/musicvideo.js)
-  musicVideos: { list: call('mv:list'), get: call('mv:get'), create: call('mv:create'), save: call('mv:save'), edit: call('mv:edit'), map: call('mv:map'), remove: call('mv:delete'), hunt: call('mv:hunt'), huntAll: call('mv:huntAll'), queuePaid: call('mv:queuePaid'), finish: call('mv:finish'), write: call('mv:write'), assemble: call('mv:assemble'), addRef: call('mv:addRef'), updateRef: call('mv:updateRef'), removeRef: call('mv:removeRef') },
+  locations: { list: call('locations:list'), save: call('locations:save') },
+  musicVideos: { chooseFinal: call('mv:chooseFinal'), chooseHunt: call('mv:chooseHunt'), list: call('mv:list'), get: call('mv:get'), create: call('mv:create'), save: call('mv:save'), edit: call('mv:edit'), map: call('mv:map'), remove: call('mv:delete'), hunt: call('mv:hunt'), huntAll: call('mv:huntAll'), queuePaid: call('mv:queuePaid'), finish: call('mv:finish'), write: call('mv:write'), assemble: call('mv:assemble'), addRef: call('mv:addRef'), updateRef: call('mv:updateRef'), removeRef: call('mv:removeRef') },
   // Keyframes (src/service/keyframes.js)
   // Animal Cam (src/service/animalcam.js)
   animalcam: { list: call('ac:list'), get: call('ac:get'), create: call('ac:create'), save: call('ac:save'), setPhoto: call('ac:setPhoto'), setSheet: call('ac:setSheet'), makeSheet: call('ac:makeSheet'), draftBeats: call('ac:draftBeats'), ideas: call('ac:ideas'), check: call('ac:check'), hunt: call('ac:hunt'), finish: call('ac:finish'), phone: call('ac:phone'), assemble: call('ac:assemble'), saveCharacter: call('ac:saveCharacter'), remove: call('ac:delete') },
@@ -424,7 +426,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
     preview: call('clipfx:preview'), live: call('clipfx:live'), runs: call('clipfx:runs'), deleteRun: call('clipfx:deleteRun'), onProgress: on('clipfx:progress') },
   // Select, then Delete: what would go (plan) and the batch itself (bulkdelete.js)
   bulk: { plan: call('bulk:plan'), delete: call('bulk:delete') },
-  library: { all: call('library:all'), toEdit: call('library:toEdit'), delete: call('library:delete'), describeStatus: call('library:describeStatus'), onDescribe: on('library:describe'), providers: call('providers:status'), syncProviders: call('providers:sync'), download: call('providers:download'), hide: call('providers:hide'), setProvider: call('providers:setPrefs'), onProviders: on('library:providers') },
+  library: { all: call('library:all'), toEdit: call('library:toEdit'), delete: call('library:delete'), prepareDeleteFile: call('library:prepareDeleteFile'), deleteFile: call('library:deleteFile'), describeStatus: call('library:describeStatus'), onDescribe: on('library:describe'), providers: call('providers:status'), syncProviders: call('providers:sync'), download: call('providers:download'), hide: call('providers:hide'), setProvider: call('providers:setPrefs'), onProviders: on('library:providers') },
   // Find LoRAs with AI (src/main/lorafind.js, src/service/lorafinder.js)
   lorafind: { status: call('lorafind:status'), find: call('lorafind:find'), onProgress: on('lorafind:progress') },
   loras: {
@@ -472,7 +474,7 @@ contextBridge.exposeInMainWorld('ivstudio', {
   render: { plan: call('render:plan'), planFinish: call('render:planFinish'), price: call('render:price'), priceFinish: call('render:priceFinish'), previews: call('render:previews'), finish: call('render:finish'), enhance: call('render:enhance'), continuationOnly: call('render:continuationOnly'), seedanceTiers: call('render:seedanceTiers') },
   // the queue (queue.js): runs lined up across providers; approve takes each run's own OK from the window's confirm
   runQueue: { list: call('runqueue:list'), add: call('runqueue:add'), approve: call('runqueue:approve'), remove: call('runqueue:remove'), move: call('runqueue:move'), resume: call('runqueue:resume'), clear: call('runqueue:clear'), addFinal: call('runqueue:addFinal'), finalsSet: call('runqueue:finalsSet'), finalsStart: call('runqueue:finalsStart'), finalsPause: call('runqueue:finalsPause'), finalAgain: call('runqueue:finalAgain'), onFinalsDone: on('runqueue:finalsDone'), onUpdate: on('runqueue:update'), onStarted: on('runqueue:started') },
-  jobs: { watch: call('jobs:watch'), cancel: call('jobs:cancel'), gone: call('jobs:gone'), onUpdate: on('jobs:update'), onLive: on('jobs:live') },
+  jobs: { recheck: call('jobs:recheck'), watch: call('jobs:watch'), cancel: call('jobs:cancel'), gone: call('jobs:gone'), onUpdate: on('jobs:update'), onLive: on('jobs:live') },
   files: { pick: call('files:pick'), reveal: call('files:reveal'), open: call('files:open') },
   links: { open: call('links:open') },
   terms: { state: call('terms:state'), accept: call('terms:accept'), answer: call('terms:answer'), report: call('terms:report'), openLicense: call('terms:openLicense'), onAsk: on('terms:ask'), onChanged: on('terms:changed') }
