@@ -413,7 +413,7 @@ export class MusicVideos {
 
   // ---------- references: pictures of people, products, places or things the scenes can show ----------
   // The picture is copied into the music video's folder, so it stays when the original moves.
-  addRef(id, { name, kind = 'thing', picture, description = '' } = {}) {
+  addRef(id, { name, kind = 'thing', picture, sourceView, description = '' } = {}) {
     const m = this.get(id)
     m.refs = m.refs || []
     if (m.refs.length >= MV_REFS) throw new Error(`A music video can have ${MV_REFS} references.`)
@@ -424,6 +424,7 @@ export class MusicVideos {
     fs.mkdirSync(dir, { recursive: true })
     ref.picture = path.join(dir, `${ref.id}${path.extname(picture).toLowerCase()}`)
     fs.copyFileSync(picture, ref.picture)
+    if (sourceView === picture) ref.sourceView = picture
     ref.handle = refHandle(ref.name, this.takenHandles(m))
     m.refs.push(ref)
     return this.write(m)
@@ -486,6 +487,46 @@ export class MusicVideos {
 
   // Hunt previews for scene i: its prompt, its lead character (with the others in it as references), and its
   // stretch of the song as the voice line. opts: { seed, speed, previews } as for any shot.
+  // A hunt belongs to a stable scene id, never its position in the timeline.
+  // Keep just job ids and the scene version, leaving clips in the normal shot store.
+  remember(m, sid, next) {
+    const old = m.sceneJobs[sid]
+    if (old?.previews) {
+      m.hunts ??= {}
+      const past = m.hunts[sid] || []
+      m.hunts[sid] = [...past.filter(x=>x.previews !== old.previews), old]
+    }
+    m.sceneJobs[sid] = next
+  }
+
+  chooseFinal(id, sid, candidate) {
+    const m = this.get(id)
+    const record = m.sceneJobs[sid]
+    const jid = record?.finals?.[candidate]
+    if (!jid || !Number.isInteger(candidate) || this.studio.getJob(jid,{refresh:false}).status !== 'success') throw new Error('Choose a finished take.')
+    record.finish = jid
+    this.write(m)
+    return this.view(id)
+  }
+
+  chooseHunt(id, sid, preview) {
+    const m = this.get(id)
+    const rec = m.sceneJobs[sid]
+    const previous = m.hunts?.[sid] || []
+    const target = previous.find(x=>x.previews === preview)
+    if (!target || !m.scenes.some(s=>s.id===sid) || !rec?.previews) throw new Error('This hunt is no longer available.')
+    for (const entry of [target, rec]) {
+      for (const jid of [entry.previews,entry.finish].filter(Boolean)) {
+        const job = this.studio.getJob(jid,{refresh:false})
+        if (!['success','error','cancelled'].includes(job.status)) throw new Error('Wait for this scene to finish rendering.')
+      }
+    }
+    m.hunts[sid] = previous.filter(x=>x !== target)
+    this.remember(m, sid, target)
+    this.write(m)
+    return this.view(id)
+  }
+
   async hunt(id, i, opts = {}) {
     const m = this.get(id)
     const scene = m.scenes[i]
@@ -514,9 +555,11 @@ export class MusicVideos {
       ...(opts.previews ? { previews: opts.previews } : {})
     }
     const j = await this.studio.generatePreviews(request)
-    m.sceneJobs[scene.id] = { previews: j.id, finish: null, key: sceneKey(m, scene) }
-    m.jobs.push(j.id)
-    this.write(m)
+    const latest = this.get(id)
+    latest.projectId ||= m.projectId
+    this.remember(latest, scene.id, { previews: j.id, finish: null, key: sceneKey(m, scene) })
+    latest.jobs.push(j.id)
+    this.write(latest)
     return j
   }
 
@@ -592,7 +635,7 @@ export class MusicVideos {
         const price = await this.studio.priceRender(input)
         const item = queue.add(input, { price, label })
         const fresh = this.get(id)
-        fresh.sceneJobs[scene.id] = { previews: null, finish: null, queued: item.id, key: sceneKey(fresh, scene) }
+        this.remember(fresh, scene.id, { previews: null, finish: null, queued: item.id, key: sceneKey(m, scene) })
         this.write(fresh)
         out.items.push(item)
       } catch (err) {
@@ -619,7 +662,12 @@ export class MusicVideos {
     for (const [sid, rec] of Object.entries(m.sceneJobs || {})) {
       if (!rec?.queued) continue
       const it = this.queuedItem(rec)
-      if (!it) delete m.sceneJobs[sid], (changed = true)
+      if (!it) {
+        const back = m.hunts?.[sid]?.pop()
+        if (back) m.sceneJobs[sid] = back
+        else delete m.sceneJobs[sid]
+        changed = true
+      }
       else if (['sent', 'done'].includes(it.status) && it.jobId) {
         rec.previews = it.jobId
         delete rec.queued
@@ -659,16 +707,28 @@ export class MusicVideos {
     const scene = m.scenes[i]
     const rec = scene && m.sceneJobs[scene.id]
     if (!rec?.previews) throw new Error(`Hunt scene ${i + 1} first.`)
+    if (rec.key && rec.key !== sceneKey(m, scene)) throw new Error('This take predates your edits. Hunt new takes or restore the original scene before finishing.')
     let paid = false
     try {
       paid = PAID.includes(this.studio.getJob(rec.previews, { refresh: false }).plan?.engine)
     } catch {}
     // a MAGI-2 or Seedance take is final as it is: picking it records it, free and at once
     const j = paid ? await this.studio.finishCandidate({ jobId: rec.previews, candidate: Number(candidate), way: 'take' }) : await this.studio.finishCandidate({ jobId: rec.previews, candidate: Number(candidate), audio: 'voice', ...(speed ? { speed } : {}) })
-    rec.finish = j.id
-    rec.key = sceneKey(m, scene)
-    m.jobs.push(j.id)
-    this.write(m)
+    // Re-read after submission to preserve edits made while the model loaded.
+    const latest = this.get(id)
+    const saved = [latest.sceneJobs[scene.id], ...(latest.hunts?.[scene.id] || [])].find(x=>x?.previews === rec.previews)
+    if (saved) {
+      if (saved.finish && !saved.finals) {
+        try {
+          const prior = this.studio.getJob(saved.finish,{refresh:false})
+          if (prior?.plan?.finish?.candidate) saved.finals = {[prior.plan.finish.candidate]:saved.finish}
+        } catch { /* a previously removed final must not lose the new one */ }
+      }
+      saved.finish = j.id
+      saved.finals = {...saved.finals, [candidate]: j.id}
+    }
+    latest.jobs.push(j.id)
+    this.write(latest)
     return j
   }
 
@@ -749,7 +809,10 @@ export class MusicVideos {
       const it = !previews ? this.queuedItem(rec) : null
       const queued = it && !['failed', 'unsure', 'sent', 'done'].includes(it.status) ? { status: it.status, why: it.status === 'needs_ok' ? (it.error ? `Needs your OK again: ${it.error}` : 'Waiting for your OK') : it.status === 'sending' ? 'Starting…' : 'Waiting its turn' } : null
       const queueError = it && ['failed', 'unsure'].includes(it.status) ? it.error || 'It didn’t run.' : null
-      return { ...s, seconds: round3(s.end - s.start), state: { previews, finish, clip, fresh, changed: !!rec.key && rec.key !== keyNow, busy: !!busy || !!queued, queued, queueError } }
+      const hunts = [...(m.hunts?.[s.id] || []), rec].filter(x=>x.previews).sort((a,b)=>m.jobs.indexOf(a.previews)-m.jobs.indexOf(b.previews)).map(x=>x.previews)
+      const ready = Object.entries(rec.finals || {}).filter(([,jid])=>job(jid)?.status==='success').map(([k])=>Number(k))
+      if (clip && finish.plan?.finish?.candidate) ready.push(Number(finish.plan.finish.candidate))
+      return { ...s, seconds: round3(s.end - s.start), state: { hunts, ready, previews, finish, clip, fresh, changed: !!rec.key && rec.key !== keyNow, busy: !!busy || !!queued, queued, queueError } }
     })
     return { ...m, scenes, finished: scenes.filter((s) => s.state.fresh).length }
   }
@@ -778,7 +841,7 @@ export class MusicVideos {
     const missing = []
     for (const [i, s] of v.scenes.entries()) {
       const clip = s.state.clip
-      if (!clip?.path || !fs.existsSync(clip.path)) {
+      if (!s.state.fresh || !clip?.path || !fs.existsSync(clip.path)) {
         missing.push(i + 1)
         continue
       }

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useLive } from './Live'
+import { LiveMedia, useLive } from './Live'
 
 // Live preview, picture in picture: switched on from the sidebar's queue box, it floats in a corner of every page
 // and shows what's rendering now. For H3 previews on this PC that's each step's picture as it's made (Live.jsx);
@@ -334,7 +334,7 @@ export default function LivePip({ items, now, kindLabel, open, onOff }) {
     return () => document.body.classList.remove('pip-right')
   }, [corner, width, busy])
 
-  const pct = item?.progress?.max ? Math.round((item.progress.value / item.progress.max) * 100) : null
+  const pct = item?.progress?.max ? Math.min(99, Math.round((item.progress.value / item.progress.max) * 100)) : null
   const cls = `live-pip c-${place}${gesture ? ` gesture ${gesture === 'size' ? 'sizing' : 'moving'}` : ''}`
 
   const body = !item ? (
@@ -370,12 +370,11 @@ export default function LivePip({ items, now, kindLabel, open, onOff }) {
       </div>
       <div className="live-pip-pic" onDoubleClick={toggle}>
         {live ? (
-          <img
-            src={live.image}
+          <LiveMedia
+            image={live.image}
             alt={`Step ${live.step} of ${live.total}`}
-            draggable={false}
-            onLoad={(e) => {
-              const a = e.currentTarget.naturalWidth / e.currentTarget.naturalHeight
+            onSize={(width, height) => {
+              const a = width / height
               if (a > 0.2 && a < 5 && Math.abs(a - aspect) > 0.01) {
                 setAspect(a)
                 save('iv.livePipAr', a.toFixed(4))

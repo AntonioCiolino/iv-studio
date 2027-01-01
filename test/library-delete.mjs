@@ -6,7 +6,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { renderFacts } from '../src/service/studio.js'
+import { renderFacts, Studio } from '../src/service/studio.js'
+import { libraryFileDelete } from '../src/service/librarydelete.js'
+import { FreefieldApps } from '../src/service/freefield.js'
 import { lineFacts, pictureFacts, songFacts, soundFacts } from '../src/service/libraryfacts.js'
 import { deleteChoices, reuseKind, reuseRun, runOf } from '../src/renderer/src/libraryactions.js'
 import { Images } from '../src/service/images.js'
@@ -179,6 +181,76 @@ await ok('Use these settings / Re-roll: which versions can, and the run Create g
   assert.match(imgs, /againFrom\(incomingAgain\.set, \{ keepSeed: !incomingAgain\.reroll \}\)/)
   const studio = fs.readFileSync(new URL('../src/service/studio.js', import.meta.url), 'utf8')
   assert.match(studio, /sequenceId: p\.sequenceId \|\| null, jobId: j\.id,/)
+})
+
+await ok('confirmation applies only once to the local picture shown, even across a reindex or replacement', async () => {
+  const dir = tmp()
+  const images = new Images({ studio: { deleteProject() {} }, dataDir: dir })
+  fs.mkdirSync(path.join(dir, 'images'))
+  const [a,b] = ['a.png','b.png'].map(name => path.join(dir, name))
+  for (const f of [a,b]) fs.writeFileSync(f, 'test')
+  const save = (files, status = 'success') => images.saveAll([{ id: 'i', files, status }])
+  save([a,b])
+  const libraryItems = () => images.all().flatMap(row => row.files.map((file,i) => ({ set:'image:i', key:'image:i:'+i, type:'image', file:{ path:file } })))
+  const del = libraryFileDelete({ libraryItems, images })
+  const prepare = () => del.prepare({ key:'image:i:0', expected:a })
+  const confirm = token => del.finish({ token, confirmed:true })
+  assert.throws(() => del.prepare({ key:'image:i:0', expected:b }), /changed/)
+  let token = prepare()
+  await del.finish({ token, confirmed:false })
+  await assert.rejects(confirm(token), /changed/)
+  token = prepare()
+  save([b,a])
+  await assert.rejects(confirm(token), /changed/)
+  save([a,b])
+  token = prepare()
+  fs.appendFileSync(a, 'replacement')
+  await assert.rejects(confirm(token), /changed/)
+  save([a], 'running')
+  await assert.rejects(confirm(prepare()), /finish/)
+  assert.ok(fs.existsSync(a) && fs.existsSync(b))
+  save([a,b])
+  await confirm(prepare())
+  assert.deepEqual(images.all()[0].files,[b])
+  assert.ok(!fs.existsSync(a) && fs.existsSync(b))
+})
+
+await ok('permanent shot and sequence deletion removes one video and repeated output references, keeping the jobs', async () => {
+  for (const kind of ['project','sequence']) {
+    const dir = tmp()
+    const [a,b] = ['take.mp4','other.mp4'].map(name => path.join(dir,name))
+    for (const f of [a,b]) fs.writeFileSync(f,'test')
+    const jobFile = id => path.join(dir,id+'.json')
+    const project = { jobs:['run','finish'] }
+    const studio = { deleteLibraryVideo:Studio.prototype.deleteLibraryVideo, jobFile, getProject:()=>project, getSequence:()=>({versions:[{jobId:'run'}],renders:[{jobId:'finish'}]}) }
+    const save = (id,status,files) => fs.writeFileSync(jobFile(id),JSON.stringify({id,status,outputs:files.map(path => ({path}))}))
+    save('run','success',[a,b])
+    save('finish','running',[a])
+    const item = {key:'version',set:kind+':x',type:'video',file:{path:a}}
+    const del = libraryFileDelete({studio,libraryItems:()=>[item]})
+    const remove = () => del.finish({ token:del.prepare({key:item.key,expected:a}), confirmed:true })
+    await assert.rejects(remove(),/render/)
+    assert.ok(fs.existsSync(a))
+    save('finish','success',[a])
+    await remove()
+    assert.ok(!fs.existsSync(a) && fs.existsSync(b))
+    assert.deepEqual(JSON.parse(fs.readFileSync(jobFile('run'))).outputs,[{path:b}])
+    assert.deepEqual(JSON.parse(fs.readFileSync(jobFile('finish'))).outputs,[])
+  }
+})
+
+await ok('an effect keeps its other outputs and a remote-only item cannot be deleted from disk', async () => {
+  const dir = tmp()
+  const clipfx = new FreefieldApps({dataDir:dir})
+  const files = ['video.mp4','second.mp4'].map(name => ({file:path.join(dir,name),kind:'video'}))
+  for(const f of files) fs.writeFileSync(f.file,'test')
+  clipfx.record({id:'effect',status:'success',files})
+  const item = {key:'fx',type:'video',set:'clipfx:effect',file:{path:files[0].file}}
+  const del = libraryFileDelete({clipfx,libraryItems:()=>[item,{key:'remote',remote:true,type:'video',file:null}]})
+  assert.throws(()=>del.prepare({key:'remote'}))
+  await del.finish({token:del.prepare({key:'fx',expected:files[0].file}),confirmed:true})
+  assert.deepEqual(clipfx.runs()[0].files,[files[1]])
+  assert.ok(!fs.existsSync(files[0].file) && fs.existsSync(files[1].file))
 })
 
 console.log(`${n} library checks passed`)

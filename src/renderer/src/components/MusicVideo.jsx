@@ -6,6 +6,7 @@ import { FirstRenders } from './Speed'
 import Stage from './Stage'
 import { ToolShelf, ShelfTile, WorkflowNeeds, ToolFlow, Step, Summary, SummaryDock } from './FlowKit'
 import { fileUrl } from './edit/model'
+import Locations from './Locations'
 import { Filmstrip, usePeaks, useStrip, Wave } from './edit/thumbs'
 import TileDelete from './TileDelete'
 import { track } from '../renders'
@@ -391,7 +392,7 @@ const MIC = (
 
 // Where a scene stands, as a word and a tone for its pill and its block on the timeline.
 function sceneStatus(s, live) {
-  const pj = s.state.previews && (live[s.state.previews.id] || s.state.previews)
+  const pj = s.state.previews && (DONE.includes(s.state.previews.status) ? s.state.previews : live[s.state.previews.id] || s.state.previews)
   const fj = s.state.finish && (live[s.state.finish.id] || s.state.finish)
   if (s.state.fresh) return { tone: 'done', word: 'Finished' }
   if (fj && !DONE.includes(fj.status)) return { tone: 'busy', word: 'Finishing' }
@@ -407,14 +408,14 @@ function sceneStatus(s, live) {
 // the file on this PC behind a scene's video, for its filmstrip (a take on another PC's ComfyUI has none here)
 function scenePath(s, live) {
   if (s.state.clip?.path) return s.state.clip.path
-  const pj = s.state.previews && (live[s.state.previews.id] || s.state.previews)
+  const pj = s.state.previews && (DONE.includes(s.state.previews.status) ? s.state.previews : live[s.state.previews.id] || s.state.previews)
   return pj?.outputs?.find((o) => o.kind === 'preview')?.path || null
 }
 const SCENE_H = 96 // the video track's height, as studio.css .mv-tl-editor .mv-tl-scenes
 
 function sceneVideo(s, live) {
   if (s.state.clip?.url) return s.state.clip.url
-  const pj = s.state.previews && (live[s.state.previews.id] || s.state.previews)
+  const pj = s.state.previews && (DONE.includes(s.state.previews.status) ? s.state.previews : live[s.state.previews.id] || s.state.previews)
   return pj?.outputs?.find((o) => o.kind === 'preview')?.url || null
 }
 
@@ -557,7 +558,7 @@ function Editor({ id, back, notify, characters = [], jobs: live = {}, openEdit }
   const TABS = [
     ['idea', 'Idea', !!v.idea?.trim()],
     ['song', 'Song', !!v.song?.file],
-    ['cast', 'Cast', castNames.length > 0],
+    ['cast', 'Cast & locations', castNames.length > 0],
     ['scenes', 'Scenes', n > 0 && v.finished === n],
     ['cut', 'Cut', (v.edits?.length || 0) > 0]
   ]
@@ -637,6 +638,7 @@ function Editor({ id, back, notify, characters = [], jobs: live = {}, openEdit }
         <section className="mv-tab-panel mv-cast-tab" role="tabpanel" id="mv-panel-cast" aria-labelledby="mv-tab-cast">
           <CastCard v={v} characters={characters} faceOf={faceOf} run={run} id={id} />
           <RefsCard v={v} run={run} id={id} />
+          <button className="btn btn-small" onClick={() => setTab('scenes')}>Back to scenes</button>
         </section>
       )}
 
@@ -676,7 +678,7 @@ function Editor({ id, back, notify, characters = [], jobs: live = {}, openEdit }
             <span className="mv-pill t-empty">To write</span>
           </div>
 
-          <ScenePanel key={s.id} v={v} s={s} i={i} n={n} setSel={setSel} live={live} busy={busy} run={run} edit={edit} id={id} notify={notify} faceOf={faceOf} nameOf={nameOf} time={time} playing={playing} play={play} pause={pause} />
+          <ScenePanel manage={() => { pause(); setTab('cast') }} key={s.id} v={v} s={s} i={i} n={n} setSel={setSel} live={live} busy={busy} run={run} edit={edit} id={id} notify={notify} faceOf={faceOf} nameOf={nameOf} time={time} playing={playing} play={play} pause={pause} />
         </section>
       )}
 
@@ -890,7 +892,7 @@ function RefsCard({ v, run, id }) {
   const [over, setOver] = useState(false)
   const refs = v.refs || []
   const add = async (paths) => {
-    for (const picture of paths.slice(0, REF_MAX - refs.length)) await run('ref', () => api().addRef(id, { picture, kind: 'product' }))
+    for (const picture of paths.slice(0, REF_MAX - refs.length)) await run('ref', () => api().addRef(id, { picture, kind: 'place' }))
   }
   const pick = async () => {
     const files = await window.ivstudio.files.pick('picture')
@@ -903,7 +905,7 @@ function RefsCard({ v, run, id }) {
   }
   return (
     <section className={`mv-card mv-refs ${over ? 'over' : ''}`} onDragOver={(e) => (e.preventDefault(), setOver(true))} onDragLeave={() => setOver(false)} onDrop={drop}>
-      <h3 className="mv-h">References</h3>
+      <h3 className="mv-h">Locations & references</h3>
       <p className="small dim mv-sub">Pictures of people, products, places or things to show. Each scene picks the ones it has, and H3 keeps their look; a product keeps its label.</p>
       {refs.length > 0 && (
         <div className="mv-ref-list">
@@ -968,11 +970,19 @@ function SceneRefs({ v, s, i, edit }) {
 }
 
 // The selected scene: who is in it and whether it sings, its prompt, its takes and its finished clip.
-function ScenePanel({ v, s, i, n, setSel, live, busy, run, edit, id, notify, faceOf, nameOf, time, playing, play, pause }) {
+function ScenePanel({ manage, v, s, i, n, setSel, live, busy, run, edit, id, notify, faceOf, nameOf, time, playing, play, pause }) {
   const [picked, setPicked] = useState(1)
-  const pj = s.state.previews && (live[s.state.previews.id] || s.state.previews)
+  const pj = s.state.previews && (DONE.includes(s.state.previews.status) ? s.state.previews : live[s.state.previews.id] || s.state.previews)
   const fj = s.state.finish && (live[s.state.finish.id] || s.state.finish)
   const takes = pj?.outputs?.filter((o) => o.kind === 'preview') || []
+  const hunts = s.state.hunts || []
+  const atHunt = hunts.indexOf(pj?.id)
+  const jump = (to) => run('history', () => api().chooseHunt(id,s.id,hunts[to]))
+  const takeIds = takes.map(o=>o.candidate).join(',')
+  const currentFinal = fj?.plan?.finish?.candidate === picked && s.state.ready.includes(picked)
+  const noTake = !takes.some(o=>o.candidate===picked)
+  useEffect(()=>{ setPicked(takes[0]?.candidate || 1) },[pj?.id])
+  useEffect(()=>{ if (takes.length && !takes.some(o=>o.candidate === picked)) setPicked(takes[0].candidate) },[takeIds])
   const st = sceneStatus(s, live)
   const named = v.cast.map((c, k) => ({ ...c, k })).filter((c) => c.character !== 'none')
   const inIt = (c) => !s.cast || s.cast.includes(c.k)
@@ -1008,8 +1018,8 @@ function ScenePanel({ v, s, i, n, setSel, live, busy, run, edit, id, notify, fac
   // the one next thing for this scene
   const next = !s.prompt.trim()
     ? { label: busy === 'write' ? 'Writing…' : '✦ Write it for me', disabled: !!busy, onClick: write }
-    : takes.length && !s.state.fresh
-      ? { label: finishing ? 'Finishing…' : `Finish take #${picked}`, disabled: !!busy || !!finishing, onClick: finish }
+    : takes.length && !s.state.changed && !s.state.fresh
+      ? { label: finishing ? 'Finishing…' : `Finish take #${picked}`, disabled: !!busy || !!finishing || noTake, onClick: finish }
       : s.state.fresh
         ? last
           ? { label: inScene ? '❚❚ Pause' : '▶ Hear it', onClick: () => (inScene ? pause() : play(s.start, s.end)) }
@@ -1053,8 +1063,17 @@ function ScenePanel({ v, s, i, n, setSel, live, busy, run, edit, id, notify, fac
       <div className="create-layout mv-scene-layout">
         <div className="create-steps">
           <Step n={1} title={`What you bring: who’s in scene ${i + 1}`} sub={`${s.part ? `The ${s.part.toLowerCase()}, ` : ''}${clock(s.start)} to ${clock(s.end)}.`}>
+            <button className="btn btn-small" onClick={manage}>Edit cast & locations</button>
+            <Locations label="Use in scene" onUse={async loc => {
+              const existing = (v.refs || []).find(r => r.sourceView === loc.pictures[0])
+              const keep = (s.refs || []).filter(r => !(v.refs || []).some(x=>x.id===r && x.kind==='place'))
+              if (keep.length >= 4) throw new Error('Remove a reference first. A scene can use four.')
+              const ref = existing || (await api().addRef(id,{name:loc.name,description:loc.description,picture:loc.pictures[0],kind:'place',sourceView:loc.pictures[0]})).refs.at(-1)
+              await edit({op:'set',index:i,refs:[...keep,ref.id]})
+            }}/>
+            <SceneRefs v={v} s={s} i={i} edit={edit} />
             <div className="mv-who">
-              {named.length === 0 && <p className="small dim">Add your cast in the Cast tab, so the scene knows who is in it.</p>}
+            {named.length === 0 && <p className="small dim">Add your cast in Cast & locations, so the scene knows who is in it.</p>}
               {named.map((c) => {
                 const face = faceOf(c.character)
                 return (
@@ -1109,10 +1128,9 @@ function ScenePanel({ v, s, i, n, setSel, live, busy, run, edit, id, notify, fac
 
           <details className="mv-scene-more">
             <summary className="mono small">
-              <b>More</b> <span className="dim">· references in this scene, split or join scenes</span>
+              <b>More</b> <span className="dim">· split or join scenes</span>
             </summary>
-            <SceneRefs v={v} s={s} i={i} edit={edit} />
-            {!(v.refs || []).length && <p className="small dim">No references yet: add pictures in the Cast tab.</p>}
+
             <span className="mv-scene2-tools">
               <button className="btn btn-small" disabled={!!busy || s.seconds < 4} onClick={() => edit(atHead ? { op: 'split', index: i, at: time } : { op: 'split', index: i })} title={atHead ? 'Split at the playhead' : 'Split on the bar nearest the middle'}>
                 {atHead ? `Split at ${clock(time)}` : 'Split in two'}
@@ -1125,6 +1143,7 @@ function ScenePanel({ v, s, i, n, setSel, live, busy, run, edit, id, notify, fac
           </details>
 
           <Step n={4} title="Takes and the finished scene" sub={paid ? 'One take on a paid model, final as it is.' : 'Pick the take that sings best, then finish it.'}>
+            {s.state.changed && <p role="status" className="small">These takes are from before your edits. Hunt new takes to finish the updated scene.</p>}
             <Progress job={pj} />
             <Progress job={fj} />
             {pj?.status === 'error' && <Failure job={pj} notify={notify} />}
@@ -1132,22 +1151,36 @@ function ScenePanel({ v, s, i, n, setSel, live, busy, run, edit, id, notify, fac
             {fj?.status === 'error' && <Failure job={fj} notify={notify} />}
             {!takes.length && !s.state.clip && !pj && <p className="small dim">No takes yet. {s.prompt.trim() ? `${paid ? 'Film it' : 'Hunt takes'} in step 3.` : 'Write what happens first.'}</p>}
 
-            {takes.length > 0 && !s.state.fresh && (
+            {atHunt >= 0 && <div className="film-actions" aria-label="Scene hunt history">
+              <button className="btn btn-small" disabled={!!busy || s.state.busy || atHunt===0} onClick={()=>jump(atHunt-1)}>← Previous hunt</button>
+              <span className="mono small" title="The active hunt supplies this scene’s final. Switch back at any time.">Active hunt {atHunt+1} of {hunts.length}</span>
+              <button className="btn btn-small" disabled={!!busy || s.state.busy || atHunt===hunts.length-1} onClick={()=>jump(atHunt+1)}>Next hunt →</button>
+            </div>}
+            {takes.length > 0 && (!paid || !s.state.fresh) && (
               <div className="mv-takes">
-                <span className="mono small dim">Takes: pick the one that sings best, then finish it</span>
+                <div className="film-actions">
+                  {takes.map(o=><button key={o.candidate} aria-pressed={picked===o.candidate} className={'btn btn-small '+(s.state.ready.includes(o.candidate)?'take-ready':'take-open')} onClick={()=>setPicked(o.candidate)}>Take {o.candidate}{s.state.ready.includes(o.candidate)?' · Finished':''}</button>)}
+                </div>
                 <div className={`candidates n${takes.length}`}>
                   {takes.map((o) => (
-                    <figure key={o.candidate} className={`candidate ${picked === o.candidate ? 'on' : ''}`} onClick={() => setPicked(o.candidate)}>
+                    <figure key={pj.id+':'+o.candidate} className={`candidate ${picked === o.candidate ? 'on' : ''}`} onClick={() => setPicked(o.candidate)}>
                       <video src={media(o.url)} controls loop preload="metadata" />
                       <figcaption>
                         <span className="mono">#{o.candidate}</span>
                         <span className="mono small">{picked === o.candidate ? 'Picked' : 'Pick'}</span>
+                        {!paid && !s.state.ready.includes(o.candidate) && <button className="link-btn" disabled={!!busy || s.state.busy} onClick={e=>{
+                          e.stopPropagation()
+                          if (window.confirm('Move take '+o.candidate+' to the Recycle Bin? Used and finished takes stay protected.')) run('trash',async()=>{
+                            await window.ivstudio.space.take(pj.id,o.candidate)
+                            return api().get(id)
+                          })
+                        }}>Remove</button>}
                       </figcaption>
                     </figure>
                   ))}
                 </div>
-                <button className="btn btn-primary" disabled={!!busy || !!finishing} onClick={finish}>
-                  {finishing ? 'Finishing…' : `Finish take #${picked}`}
+                <button className="btn btn-primary" disabled={!!busy || !!finishing || s.state.changed || noTake || currentFinal} onClick={s.state.ready.includes(picked) ? ()=>run('pick',()=>api().chooseFinal(id,s.id,picked)) : finish}>
+                  {finishing ? 'Finishing…' : s.state.ready.includes(picked) ? (fj?.plan?.finish?.candidate === picked ? 'Current final' : 'Use finished take '+picked) : `Finish take #${picked}`}
                 </button>
               </div>
             )}

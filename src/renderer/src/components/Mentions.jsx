@@ -1,3 +1,4 @@
+import Locations from './Locations'
 import { useEffect, useRef, useState } from 'react'
 import MicButton from './MicButton'
 
@@ -121,6 +122,12 @@ export function PlaceDialog({ onClose, onSaved, notify }) {
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal place-dialog">
         <h2>New place</h2>
+        <Locations defaultViewOnly label="Mention this location" onUse={async l=>{
+          const members = await window.ivstudio.cast.list()
+          const member = members.find(m=>m.id === l.id)
+          if (!member) throw new Error('Another character or place already uses that name. Rename this location first.')
+          onSaved(member,members)
+        }}/>
         <p className="dim small">Mention it as @Name in any prompt. Its picture is attached, so the room stays the same in every shot.</p>
         <div className="row">
           <span className="row-label">Name</span>

@@ -6,6 +6,7 @@
 //   3 Train   Fizgig on the user's own Modal account (resources/cloud/train_app.py), with a cost estimate first.
 //   4 Pick    checkpoints rendered side by side on one seed; the chosen one becomes a character.
 // Captions never describe the face or voice: whatever isn't described binds to the trigger word.
+import { plainFileUnder } from './space.js'
 import { notOnIvCloud } from './ivcloudgates.js'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -580,13 +581,15 @@ export class Trainings {
   }
   // Measures every picture in the set (size, sharpness, light, near copies): a second or so each, no AI. look: the
   // local writer also says which side the face is seen from and how much of the person shows. Each result is saved
-  // as it comes and kept until the file changes. Returns the training with its report, and what couldn't be looked at.
+  // as it comes and kept until the file changes. Returns the training with its report, what couldn't be looked at, and
+  // the pictures that couldn't be reached (away).
   async checkSet(id, { look = false, again = false } = {}) {
     if (this.checking) throw new Error('A set is being checked already.')
     if (look && this.captioning) throw new Error('Captions are being written. Look at the pictures when they’re done.')
     if (look && this.localRunning()) throw new Error('A training is running on this PC. Look at the pictures when it’s done, so the two don’t share the graphics card.')
     if (look && !this.captioner) throw new Error('Looking at the pictures needs the local writer, which isn’t available here.')
     const failed = []
+    const away = []
     let looked = 0
     this.checking = id
     try {
@@ -605,9 +608,17 @@ export class Trainings {
       const measure = async () => {
         while (k < todo.length) {
           const s = todo[k++]
+          let file
           try {
-            const file = await this.studio.localCopy(s.file, dir)
-            local.set(s.id, file)
+            file = await this.studio.localCopy(s.file, dir)
+          } catch {
+            // it couldn't be fetched (ComfyUI closed, a drive unplugged): that says nothing about the picture, so
+            // nothing is saved and the next check tries again
+            away.push(s.id)
+            continue
+          }
+          local.set(s.id, file)
+          try {
             if (!again && s.facts && !s.facts.error && s.facts.mtime === Math.round(fs.statSync(file).mtimeMs)) continue
             patch(s.id, s.file, { facts: await photoFacts({ ffmpeg: this.ffmpeg, ffprobe: this.ffprobe, file }) })
           } catch (err) {
@@ -636,7 +647,7 @@ export class Trainings {
       this.checking = null
     }
     const t = this.get(id)
-    return { ...t, report: setReport(t), check: { looked, failed } }
+    return { ...t, report: setReport(t), check: { looked, failed, away } }
   }
   // The picture models that can make the shots: the ones on this ComfyUI that work from reference pictures. Free ones
   // only: a paid model or a personal plan never runs from here.
@@ -1670,6 +1681,24 @@ export class Trainings {
     t.scoredAt = now()
     return this.write(t)
   }
+  // Only local trainer originals, never an installed LoRA, remote volume,
+  // most recent checkpoint (resume), or the person's selected revision.
+  async recycleEpoch(id, epoch, trash) {
+    if (typeof id !== 'string' || !/^[\w-]+$/.test(id) || !Number.isInteger(epoch)) throw new Error('Choose a checkpoint.')
+    const t = this.get(id)
+    if (t.id !== id || t.train?.where !== 'local' || t.train.state !== 'done' || this.localRuns.has(id) || this.runs.has(id)) throw new Error('Wait for the local training run to finish.')
+    const c = t.checkpoints.find(x=>x.epoch === epoch)
+    if (!c || epoch === t.chosenEpoch || epoch >= Math.max(...t.checkpoints.map(x=>x.epoch))) throw new Error('Studio keeps the chosen and latest checkpoints.')
+    if (!/^[^/\\:]+-\d{6}\.safetensors$/i.test(c.file) || !/^[^/\\:]+$/.test(t.train.name) || /^\.{1,2}$/.test(t.train.name)) throw new Error('Invalid checkpoint name.')
+    const file = path.join(this.localRoot(t),'loras',c.file)
+    if (!await plainFileUnder(file,this.dir)) throw new Error('The original checkpoint is unavailable or linked. No file was moved.')
+    await trash(file)
+    const fresh = this.get(id)
+    fresh.checkpoints = fresh.checkpoints.filter(x=>x.file!==c.file)
+    fresh.tests = fresh.tests.filter(x=>x.epoch!==epoch)
+    return this.write(fresh)
+  }
+
   async listCheckpoints(id) {
     const t = this.get(id)
     if (t.train?.where === 'local' || t.train?.where === 'runpod' || t.train?.where === 'ssh') {

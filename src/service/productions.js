@@ -34,7 +34,7 @@ import { spawn } from 'node:child_process'
 import { canUse, LENGTH, NAMES, PAID, promptTarget, shotVideo } from './filmmodels.js'
 import { referenceLabels, writeSeedance } from './seedwriter.js'
 import { AD_BEATS, AD_RULES, adBrief, adLogline, adUser, BEAT_IDS, beatsOf, ctaLine, inventedClaims, PLATFORMS } from './adbrief.js'
-import { fitSeconds, languageWarning, LINE_MODES, lineFitWarning, lineLanguage, lineModeOf, padArgs, padTarget, SAMPLE_SECONDS, spokenLength, withVoiceSample } from './filmspeech.js'
+import { sampleSeconds, languageWarning, LINE_MODES, lineFitWarning, lineLanguage, lineModeOf, padArgs, padTarget, SAMPLE_SECONDS, spokenLength, withVoiceSample } from './filmspeech.js'
 import { lineSpan } from './ranking.js'
 import { familyOf } from './civitai.js'
 import { pictureModel, showFor } from './bible.js'
@@ -900,7 +900,7 @@ export class Productions {
     // a place keeps its drawn angles when the new list doesn't give them
     // sketchEn: its words in English for sketches, kept until they change (GitHub #118)
     const enOf = (l) => (l.sketchEn?.key ? { sketchEn: l.sketchEn } : {})
-    p.locations = (p.locations || []).map((l) => ({ id: l.id || id6(), name: l.name || 'Location', description: l.description || '', pictures: l.pictures || [], angles: l.angles || oldAngles.get(l.id) || [], ...enOf(l) }))
+    p.locations = (p.locations || []).map((l) => ({ id: l.id || id6(), name: l.name || 'Location', ...(l.libraryId ? {libraryId:l.libraryId} : {}), description: l.description || '', pictures: l.pictures || [], angles: l.angles || oldAngles.get(l.id) || [], ...enOf(l) }))
     // outfit: what they wear in this film, in every sketch and shot of them (GitHub #37)
     p.cast = (p.cast || []).map((c) => ({ ...(c.characterId ? { characterId: c.characterId, as: c.as } : { as: c.as, characterId: null, description: c.description || '', face: c.face || null }), ...(String(c.outfit || '').trim() ? { outfit: String(c.outfit).trim() } : {}), ...enOf(c) }))
     // aliases: the prop's other names, so a shot that calls the bike "bicycle" or "fiets" still finds it (GitHub #119)
@@ -1471,10 +1471,11 @@ export class Productions {
       })
       return said
     }
+    const seconds = sampleSeconds(sh, this.dialogueMode(p, sh) === 'sample' && this.voiceSampleFor(p, sh))
     const written =
       isHarness(w.engine)
-        ? await writeHarness({ engine: w.engine, model: w.model, idea, mode: 'text', seconds: fitSeconds(sh), character: ch, speech: !!sh.line })
-        : await writeLocal({ idea, mode: 'text', seconds: fitSeconds(sh), character: ch, model: this.model(), cpu: cpu ?? (await this.studio().gpuBusy().catch(() => false)), speech: !!sh.line })
+        ? await writeHarness({ engine: w.engine, model: w.model, idea, mode: 'text', seconds, character: ch, speech: !!sh.line })
+        : await writeLocal({ idea, mode: 'text', seconds, character: ch, model: this.model(), cpu: cpu ?? (await this.studio().gpuBusy().catch(() => false)), speech: !!sh.line })
     const prompt = noMusic(oneTake(withLine(written, ch && first(ch.name) === first(sh.speaker) ? '{char}' : sh.speaker, sh.line)))
     this.patch(id, (q) => {
       const t = q.scenes.find((s) => s.id === sceneId)?.shots.find((s) => s.id === shotId)
@@ -2131,12 +2132,27 @@ export class Productions {
   // A line its character has a voice for is said first (voice), while the shot shows "Saying the line".
   // A shot whose line goes in as a voice sample (#121) locks nothing, so nothing is said first.
   needsLine(sh, voice = true, p = null) {
-    if (p && lineModeOf(p, sh) === 'sample' && this.voiceSampleFor(p, sh)) return false
+    if (p && this.dialogueMode(p, sh) === 'sample' && this.voiceSampleFor(p, sh)) return false
     return voice && !!sh.line && !sh.voiceLine && !!(p ? this.voiceIdFor(p, sh) : this.character(sh.character)?.voiceId) && !!this.voices()
   }
   // The Voices library voice that says a shot's line: its character's, else its made-up speaker's (#121).
+  speakerCharacter(p, sh) {
+    const role = sh.speaker && p.cast?.find(c=>c.as && first(c.as) === first(sh.speaker))
+    if (role) return role.characterId ? this.character(role.characterId) : null
+    const lead = this.character(sh.character)
+    if (sh.speaker && first(lead?.name || '') !== first(sh.speaker)) {
+      // Never borrow an unrelated preset's voice on a first-name match.
+      const candidates = (p.cast || []).filter(c=>c.characterId).map(c=>this.character(c.characterId)).filter(c=>c && first(c.name)===first(sh.speaker))
+      return candidates.length === 1 ? candidates[0] : null
+    }
+    return lead
+  }
+  dialogueMode(p, sh) {
+    if (sh.lineMode || p.settings?.lineMode || sh.voiceLine?.file || !sh.line) return lineModeOf(p, sh)
+    return this.speakerCharacter(p, sh)?.autoReference ? 'sample' : 'locked'
+  }
   voiceIdFor(p, sh) {
-    const own = this.character(sh.character)?.voiceId
+    const own = this.speakerCharacter(p, sh)?.voiceId
     if (own) return own
     const v = sh.speaker ? this.madeUp(p, sh.speaker)?.voice : null
     return v?.voiceId || null
@@ -2147,7 +2163,7 @@ export class Productions {
     if (!sh?.line) return null
     const role = sh.speaker ? this.madeUp(p, sh.speaker) : null
     if (role?.voice?.sample && fs.existsSync(role.voice.sample)) return { file: role.voice.sample, language: role.voice.language || null, name: role.voice.name || 'their sample' }
-    const voiceId = role?.voice?.voiceId || this.character(sh.character)?.voiceId
+    const voiceId = role?.voice?.voiceId || this.speakerCharacter(p, sh)?.voiceId
     if (!voiceId) return null
     try {
       const v = this.voices()?.get(voiceId)
@@ -2159,9 +2175,9 @@ export class Productions {
   // sample, and warnings (spare time with nothing to see; a sample in another language than the line).
   speechOf(p, sh) {
     if (!sh.line) return null
-    const seconds = fitSeconds(sh)
-    const mode = lineModeOf(p, sh)
+    const mode = this.dialogueMode(p, sh)
     const sample = this.voiceSampleFor(p, sh)
+    const seconds = sampleSeconds(sh, mode === 'sample' && sample)
     const warnings = [lineFitWarning(sh, seconds), mode === 'sample' && sample ? languageWarning(lineLanguage(sh.prompt), sample.language) : null].filter(Boolean)
     return { seconds, spoken: spokenLength(sh), mode, sample: sample ? { name: sample.name, language: sample.language } : null, ...(mode === 'sample' && !sample ? { noSample: true } : {}), warnings }
   }
@@ -2318,20 +2334,22 @@ export class Productions {
     previews = previews ?? (this.speedFor(p).speed ? undefined : 3)
     if (sh.continues) return this.continuedRequest(p, sc, sh, { projectId, said, previews, seed })
     // fitted toward its recorded line instead of only growing (#120: spare seconds get filled with extra words)
-    const seconds = fitSeconds(sh)
     // the line as a voice sample (#121): the speaker's sample as <Audio 1>, nothing locked
-    const sample = lineModeOf(p, sh) === 'sample' ? this.voiceSampleFor(p, sh) : null
+    const sample = this.dialogueMode(p, sh) === 'sample' ? this.voiceSampleFor(p, sh) : null
+    const seconds = sampleSeconds(sh, sample)
     const sketch = fromSketch && sh.sketch && !sh.sketchStale && fs.existsSync(sh.sketch) ? sh.sketch : null
     // with a picture of the place too, reference to video keeps the room the same however the camera moves
     // with a look book the place's picture goes into every shot, sketch or not, so the place stays the same
-    const room = useRoom && (sketch || p.lookbook?.at) ? placePicture(loc, sh) : null
+    const room = useRoom && (sketch || p.lookbook?.at || loc?.libraryId) ? placePicture(loc, sh) : null
     // a staged shot whose camera arcs films from its previs: H3 follows a previs's arc and barely arcs from words
     // (other moves and walks do as well from the staging words, and faster)
     const moving = usePrevis && needsPrevis(sh.stage)
     const clip = moving && this.previs() ? await this.previs().make({ stage: sh.stage, seconds, aspect: p.aspect, name: `${p.name} ${sc.shots.indexOf(sh) + 1}` }).catch(() => null) : null
     // the shot's character comes from its LoRA; anyone else in the cast on screen comes from their face picture, and
     // a made-up person's drawn face always comes along (References mode), or H3 makes up a new face each shot
-    const faces = this.onScreen(p, sh).filter((x) => x.ch.id !== sh.character)
+    const castRefs = (p.cast || []).filter(c=>c.characterId && c.characterId!==sh.character && [sh.speaker,...(sh.characters || [])].filter(Boolean).some(n=>first(c.as)===first(n) || first(this.character(c.characterId)?.name)===first(n)))
+      .map(c=>this.character(c.characterId)).filter(c=>c?.refmod && !c.lora).map(c=>c.id)
+    const faces = this.onScreen(p, sh).filter((x) => x.ch.id !== sh.character && !castRefs.includes(x.ch.id))
     // a commercial's product, when the shot shows it: its photo, kept exactly (productIn)
     const product = this.thingsIn(p, sh)
     const reference = room || clip || faces.some((x) => x.made) || product.length > 0 || !!sample
@@ -2350,6 +2368,7 @@ export class Productions {
           ? [{ kind: 'picture', file: sketch }]
           : [],
       character: sh.character || 'none',
+      ...(castRefs.length ? {with:castRefs} : {}),
       seconds,
       aspect: p.aspect,
       ...this.speedFor(p),

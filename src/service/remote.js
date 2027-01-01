@@ -73,7 +73,7 @@ export function withLivePreview(graph, { guiders = ['14'], size = 448 } = {}) {
   const present = guiders.filter((id) => g[id]?.inputs?.model)
   if (!present.length) return g
   const model = g[present[0]].inputs.model
-  g[LIVE_NODE] = { class_type: 'ModelPreviewOverrideKJ', inputs: { model, max_resolution: size, jpeg_quality: 72, suppress_default_preview: true, preview_frames: 1, preview_fps: 12, tiny_vae: LIVE_TAE } }
+  g[LIVE_NODE] = { class_type: 'ModelPreviewOverrideKJ', inputs: { model, max_resolution: size, jpeg_quality: 72, suppress_default_preview: true, preview_frames: 12, preview_fps: 6, tiny_vae: LIVE_TAE } }
   for (const id of present) if (JSON.stringify(g[id].inputs.model) === JSON.stringify(model)) g[id].inputs.model = [LIVE_NODE, 0]
   return g
 }
@@ -107,7 +107,7 @@ export function withLivePreviewAll(graph, { tinyVaes = [], size = 448 } = {}) {
     const key = JSON.stringify(node.inputs.model)
     if (!wrapped.has(key)) {
       const name = wrapped.size ? `${LIVE_NODE}_${wrapped.size + 1}` : LIVE_NODE
-      g[name] = { class_type: 'ModelPreviewOverrideKJ', inputs: { model: node.inputs.model, max_resolution: size, jpeg_quality: 72, suppress_default_preview: true, preview_frames: 1, preview_fps: 12, tiny_vae: tinyFor(node.inputs.model) } }
+      g[name] = { class_type: 'ModelPreviewOverrideKJ', inputs: { model: node.inputs.model, max_resolution: size, jpeg_quality: 72, suppress_default_preview: true, preview_frames: tinyFor(node.inputs.model) === LIVE_TAE ? 12 : 1, preview_fps: 6, tiny_vae: tinyFor(node.inputs.model) } }
       wrapped.set(key, name)
     }
     g[id].inputs.model = [wrapped.get(key), 0]

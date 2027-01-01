@@ -96,7 +96,7 @@ export default function RenderQueue({ remote, notify, open }) {
         <span className="dim">{items.length ? [running && `${running} rendering`, waiting && `${waiting} waiting`].filter(Boolean).join(' · ') : 'idle'}</span>
       </div>
       {items.slice(0, SHOWN).map((item) => {
-        const pct = item.progress?.max ? Math.round((item.progress.value / item.progress.max) * 100) : null
+        const pct = item.progress?.max ? Math.min(99, Math.round((item.progress.value / item.progress.max) * 100)) : null
         return (
           <div key={item.promptId || `held-${item.jobId}`} className={`render-queue-item ${item.state}`}>
             <button className="render-queue-open" disabled={!item.ours} onClick={() => open(item)} title={item.ours ? 'Open it' : 'Not started by IV Studio'}>

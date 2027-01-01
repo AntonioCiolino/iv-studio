@@ -121,6 +121,19 @@ export default function CharacterProfile({ c, face, hasLora, isRef, voices, offe
               <input value={val('voiceNote')} placeholder="e.g. soft Bristol West Country voice" onChange={type('voiceNote')} onBlur={commit('voiceNote')} />
             </label>
           </div>
+          <div className="film-actions">
+            <button className="btn btn-small" onClick={async () => {
+              const paths = await window.ivstudio.files.pick('audio')
+              const file = paths?.[0]?.path || paths?.[0]
+              if (!file || !await ask({title:'Save a voice reference?',message:'Use only your own voice or a recording you have permission to use. The first 20 seconds will be saved to Voices and used for this character’s H3 dialogue. A cloud render sends the sample to the selected renderer.',confirm:'I have permission · Save'})) return
+              try {
+                const voice = await window.ivstudio.voices.create({file,name:c.name+' · reference',kind:'clone',consent:true})
+                await save({voiceId:voice.id,voiceDeclined:false,autoReference:true})
+              } catch(e) { notify(e.message) }
+            }}>Add voice recording</button>
+            {c.voiceId && <label className="small"><input type="checkbox" checked={!!c.autoReference} onChange={e=>save({autoReference:e.target.checked})}/> Use as a reference for H3 dialogue</label>}
+          </div>
+          <p className="small dim">Existing recordings and explicit shot or film settings take priority. Cloud renders send references to your selected renderer.</p>
           <div className="bible-preview">
             <span className="mono label">Prompts get</span>
             <p className="small">{words || <span className="dim">Nothing yet: only the name. Add who they are and their look above.</span>}</p>

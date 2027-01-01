@@ -1,0 +1,12 @@
+.film-library { border:1px solid #8885; border-radius:12px; padding:14px; margin:14px 0; min-width:0; }
+.film-library summary { cursor:pointer; font-weight:600; }
+.film-library fieldset { border:0; padding:0; margin:0; min-width:0; display:grid; gap:10px; margin-top:14px; }
+.film-library input, .film-library select { max-width:100%; min-width:0; }
+.film-actions { display:flex; flex-wrap:wrap; align-items:center; gap:9px; margin:6px 0; }
+.film-actions img { width:86px; height:56px; border-radius:6px; object-fit:cover; display:block; }
+.film-actions button[aria-pressed=true] { outline:2px solid currentColor; outline-offset:2px; }
+.film-actions .take-ready::before { content:'●'; color:#63cdb4; margin-right:6px; }
+.film-actions button:has(img) { background:transparent; padding:2px; border:1px solid #8885; border-radius:7px; cursor:pointer; }
+.film-views { grid-column:1/-1; }
+.film-views img { width:54px; height:40px; }
+.film-actions .take-open::before { content:'○'; margin-right:6px; }

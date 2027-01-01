@@ -424,7 +424,7 @@ export const TOURS = {
       { at: '.stage-quick', title: 'Search everything', text: 'Videos, pictures, songs and voice lines in one place. Search them all, even the words of a prompt, or what’s in them: while nothing renders, your prompt writer looks at each video and picture so “red car” finds one.' },
       { at: '.media-library .pk-tools .wf-start', title: 'I’m looking for', text: 'Videos, pictures, songs, voice lines or sounds, each with a count. Everything shows a row of each; See all shows one kind by day.' },
       { at: '.pk-filters-btn', title: 'Narrow it down', text: 'Filters holds when it was made, where it came from, and for shots their kind, who is in them, their shape and the model.' },
-      { at: '.lib-tile', title: 'One tile per thing', text: 'A shot’s previews and finals sit in one tile; its dot says what made it. Click picks it; double-click opens it to step through every version and see how each was made.' },
+      { at: '.lib-tile', title: 'One tile per thing', text: 'A shot’s previews and finals sit in one tile; its dot says what made it. Click a picture or video to open the full viewer. Double-click a sound to open it.' },
       { at: '.pk-useit', title: 'Use it', text: 'What you picked, what went in and came out, and what to do next: open its shot, put it in an edit, carry it on, add it to a project, make it again or change who is in it.' },
       { at: '.ms-toggle', title: 'Select several', text: 'Select picks things to delete at once: click, Shift and click for a run, or Ctrl+A for everything that matches. IV Studio shows what goes and asks first; files go to the Recycle Bin.' }
     ]
@@ -438,7 +438,7 @@ export const TOURS = {
       { at: '.viewer-versions', title: 'Every version', text: 'A shot’s previews, finals and enhanced copies, side by side. Click one to watch it.' },
       { at: '.viewer-reuse', title: 'Make it again', text: 'Use these settings opens Create with everything this was made with, the same seed too. Re-roll does the same with a new seed.' },
       { at: '.viewer-to-edit', title: 'Use it', text: 'Add it to a new edit or one you have. Use in a shot, Show file and Ask your agent about it sit here too.' },
-      { at: '.viewer-delete', title: 'Delete', text: 'Deletes it, after saying what goes and asking you first.' }
+      { at: '.viewer-delete', title: 'Delete', text: 'Delete permanently removes the displayed local file after you confirm. Check the file name carefully. This cannot be undone.' }
     ]
   },
   // the render tray at the bottom of the window: what renders, the queue and Finals (RenderHub.jsx)

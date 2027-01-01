@@ -3,6 +3,7 @@
 // picture attached as a reference, in the full-reference format of MiniMax's H3 guide. Places live in the app data's
 // places.json (with their pictures in places\); the places of every film with a picture are offered too.
 import crypto from 'node:crypto'
+import { Locations } from './locations.js'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -71,8 +72,11 @@ export class Cast {
       seen.add(key)
       out.push(m)
     }
-    for (const c of this.characters()) push({ handle: handleOf(c.name, 'character'), kind: 'character', id: c.id, name: c.name, picture: this.facePicture(c) })
+    for (const c of this.characters()) push({ handle: handleOf(c.name, 'character'), kind: 'character', id: c.id, name: c.name, picture: this.facePicture(c), ...(!c.lora && c.refmod ? {refmod:c.refmod} : {}) })
     for (const p of this.places()) push({ handle: handleOf(p.name, 'place'), kind: 'place', id: p.id, name: p.name, picture: p.picture, description: p.description })
+    for (const p of new Locations(this.dataDir).list()) {
+      if (!p.archived) push({handle:handleOf(p.name,'place'),kind:'place',id:p.id,name:p.name,picture:p.pictures[0],description:p.description})
+    }
     for (const p of this.filmPlaces()) push({ handle: handleOf(p.name, 'place'), kind: 'place', id: p.id, name: p.name, picture: p.picture, description: p.description, film: p.film })
     return out
   }
@@ -122,6 +126,11 @@ export function withCast(request, members) {
   const add = []
   for (const id of ids) {
     const m = members.find((x) => x.kind === 'character' && x.id === id)
+    if (m?.refmod && !request.castLoras && (!request.engine || request.engine === 'h3')) {
+      rest.castRefs = [...new Set([...(rest.castRefs || []), id])]
+      prompt = prompt.replace(new RegExp('(^|[^\\w@<])@'+escapeRe(m.handle)+'\\b','gi'),'$1'+m.name)
+      continue
+    }
     if (!m || mentionsIn(prompt).some((h) => h.toLowerCase() === m.handle.toLowerCase())) continue
     const names = [...new Set([m.name, m.name.split(/\s+/)[0]])].map(escapeRe).join('|')
     const re = new RegExp(`(^|[^\\w@<{])(?:${names})\\b`, 'g')
