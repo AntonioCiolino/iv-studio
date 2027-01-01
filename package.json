@@ -44,6 +44,7 @@
   "build": {
     "appId": "ai.infinitevariance.studio",
     "productName": "IV Studio",
+    "afterPack": "scripts/mac-adhoc-sign.cjs",
     "copyright": "Â© 2026 Infinite Variance",
     "directories": {
       "output": "dist",
