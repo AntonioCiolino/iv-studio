@@ -15,7 +15,7 @@ fs.mkdirSync(comfyOwn)
 fs.writeFileSync(path.join(shared, 'Civitai', 'Fingers', 'f.safetensors'), 'x')
 // a ComfyUI on another PC: its folders are paths this computer doesn't have
 const remoteComfy = (names = []) => ({
-  req: async (p) => (p === '/experiment/models' ? [{ name: 'loras', folders: ['/home/someone/ComfyUI/models/loras', '/mnt/nas/ai/models/loras'] }] : null),
+  req: async (p) => (p === '/experiment/models' ? [{ name: 'loras', folders: ['/home/someone/ComfyUI/models/loras', '/mnt/share/models/loras'] }] : null),
   objectInfo: async () => ({ LoraLoaderModelOnly: { input: { required: { lora_name: [names] } } } })
 })
 const make = (folder, comfy) => new Civitai({ dataDir: tmp, comfy, loraFolder: () => folder })

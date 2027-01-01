@@ -23,26 +23,26 @@ await ok('ssh never asks, fails fast and shares one connection (not on Windows)'
 })
 await ok('sshExec puts "--" before the host, and refuses a host that looks like an option', async () => {
   const s = stand({ out: 'hi' })
-  const r = await sshExec({ host: 'pc1080', command: 'echo hi', run: s.run })
+  const r = await sshExec({ host: 'my-pc', command: 'echo hi', run: s.run })
   assert.equal(r.stdout.toString(), 'hi')
   const a = s.calls[0].args
   assert.equal(a[a.length - 3], '--')
-  assert.equal(a[a.length - 2], 'pc1080')
+  assert.equal(a[a.length - 2], 'my-pc')
   await assert.rejects(sshExec({ host: '-oProxyCommand=x', command: 'x', run: s.run }), /isn’t valid/)
   assert.equal(s.calls.length, 1)
 })
 await ok('a failed command comes back as failed, with its exit code', async () => {
-  const r = await sshExec({ host: 'pc1080', command: 'false', run: stand({ err: Object.assign(new Error('x'), { code: 3 }), stderr: 'nope' }).run })
+  const r = await sshExec({ host: 'my-pc', command: 'false', run: stand({ err: Object.assign(new Error('x'), { code: 3 }), stderr: 'nope' }).run })
   assert.equal(r.failed, true)
   assert.equal(r.code, 3)
 })
 await ok('scp copies down or up, with a "--" and the host on the remote side only', async () => {
   const s = stand({})
-  await scp({ host: 'pc1080', from: '/r/a.safetensors', to: '/tmp/a', up: false, run: s.run })
-  assert.deepEqual(s.calls[0].args.slice(-3), ['--', 'pc1080:/r/a.safetensors', '/tmp/a'])
-  await scp({ host: 'pc1080', from: '/tmp/d', to: '/r/', recursive: true, run: s.run })
+  await scp({ host: 'my-pc', from: '/r/a.safetensors', to: '/tmp/a', up: false, run: s.run })
+  assert.deepEqual(s.calls[0].args.slice(-3), ['--', 'my-pc:/r/a.safetensors', '/tmp/a'])
+  await scp({ host: 'my-pc', from: '/tmp/d', to: '/r/', recursive: true, run: s.run })
   assert.ok(s.calls[1].args.includes('-r'))
-  assert.deepEqual(s.calls[1].args.slice(-3), ['--', '/tmp/d', 'pc1080:/r/'])
+  assert.deepEqual(s.calls[1].args.slice(-3), ['--', '/tmp/d', 'my-pc:/r/'])
 })
 await ok('the biggest readable NVIDIA card is picked; an unreadable one is left out', () => {
   const g = parseGpus('0, GPU-aaa, NVIDIA GeForce RTX 3060, 12288\n1, GPU-bbb, NVIDIA GeForce RTX 5060 Ti, 16311\nUnable to determine the device handle for GPU1: 0000:07:00.0: Unknown Error\n')

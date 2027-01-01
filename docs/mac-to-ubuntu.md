@@ -4,15 +4,15 @@ IV Studio runs on the Mac. The GPU work (renders, 2x upscale, LoRA training) run
 The Mac reaches it two ways: ComfyUI's address (HTTP, port 8188) and SSH. Everything below is typed in the Mac's Terminal
 unless it says "on the PC".
 
-The names here are the ones this setup uses: the PC is `pc1080`, its user is `aciolino`. Change them for yours.
+The names here are examples: the PC is `my-pc`, its user is `me`, the NAS share is `share`. Change them for yours.
 
 ## The machines
 
 | | What it is | What it does |
 |---|---|---|
 | Mac | Apple silicon, runs IV Studio | The app, the director, and building the training set. It can't train: Fizgig trains only on CUDA or ROCm. |
-| `pc1080` | Ubuntu, 2 NVIDIA cards | RTX 5060 Ti 16 GB: ComfyUI and training. RTX 3060 12 GB: the prompt writer (`llama-server`, port 8080). |
-| NAS | SMB share `ai` | Models, the shared LoRA folder, ComfyUI's output. The Mac mounts it at `/Volumes/ai`, the PC at `/mnt/nas/ai`. |
+| `my-pc` | Ubuntu, 2 NVIDIA cards | RTX 5060 Ti 16 GB: ComfyUI and training. RTX 3060 12 GB: the prompt writer (`llama-server`, port 8080). |
+| NAS | SMB share `share` | Models, the shared LoRA folder, ComfyUI's output. The Mac mounts it at `/Volumes/share`, the PC at `/mnt/share`. |
 
 ## One-time setup
 
@@ -20,45 +20,45 @@ The names here are the ones this setup uses: the PC is `pc1080`, its user is `ac
 
    ```
    ssh-keygen -t ed25519            # skip if you have one
-   ssh-copy-id aciolino@pc1080.local
+   ssh-copy-id me@my-pc.local
    ```
 
 2. An alias in `~/.ssh/config` on the Mac:
 
    ```
-   Host pc1080
-     HostName pc1080.local
-     User aciolino
+   Host my-pc
+     HostName my-pc.local
+     User me
      IdentityFile ~/.ssh/id_ed25519
    ```
 
-3. Check it: `ssh pc1080 'hostname; nvidia-smi -L'` should print both cards without asking anything.
+3. Check it: `ssh my-pc 'hostname; nvidia-smi -L'` should print both cards without asking anything.
 
 ## IV Studio settings
 
 Settings → ComfyUI:
 
-- **Address:** `http://pc1080.local:8188`.
-- **Start it over SSH → host:** `pc1080` (the alias). Setting it adds the **Start ComfyUI** button for a remote ComfyUI.
+- **Address:** `http://my-pc.local:8188`.
+- **Start it over SSH → host:** `my-pc` (the alias). Setting it adds the **Start ComfyUI** button for a remote ComfyUI.
 - **Command on that PC:** empty runs `sudo -n systemctl start comfyui.service`. That needs passwordless sudo for that one
   command. On the PC, `sudo visudo -f /etc/sudoers.d/comfyui`:
-  `aciolino ALL=(root) NOPASSWD: /usr/bin/systemctl start comfyui.service`
+  `me ALL=(root) NOPASSWD: /usr/bin/systemctl start comfyui.service`
 - **Trainer on that PC:** empty looks in `~/Fizgig` (then `~/fizgig`).
 
-Settings → Your PC → **LoRA folder on this computer:** `/Volumes/ai/models/loras`. The PC's ComfyUI lists the same folder
-as `/mnt/nas/ai/models/loras` (`loras_nas` in its `extra_model_paths.yaml`), so a LoRA saved from the Mac is visible there.
+Settings → Your PC → **LoRA folder on this computer:** `/Volumes/share/models/loras`. The PC's ComfyUI lists the same folder
+as `/mnt/share/models/loras` (`loras_nas` in its `extra_model_paths.yaml`), so a LoRA saved from the Mac is visible there.
 
 ## ComfyUI on the PC
 
-It runs as a systemd service, `/etc/systemd/system/comfyui.service`: it needs `/mnt/nas/ai` mounted first, restarts on
+It runs as a systemd service, `/etc/systemd/system/comfyui.service`: it needs `/mnt/share` mounted first, restarts on
 failure after 15 s, and starts `~/ai/start-comfyui.sh`. That script pins ComfyUI to the 5060 Ti by UUID and runs
-`main.py --listen 0.0.0.0 --port 8188 --output-directory /mnt/nas/ai/ComfyCallS3/comfycall/ComfyUI/output`.
+`main.py --listen 0.0.0.0 --port 8188 --output-directory /mnt/share/ComfyUI/output`.
 
 ```
-ssh pc1080 'systemctl status comfyui.service --no-pager | head -12'    # is it up
-ssh pc1080 'sudo systemctl restart comfyui.service'                    # restart
-ssh pc1080 'journalctl -u comfyui.service -n 40 --no-pager'            # why it stopped
-curl -s http://pc1080.local:8188/system_stats | head -c 300            # does the Mac reach it
+ssh my-pc 'systemctl status comfyui.service --no-pager | head -12'    # is it up
+ssh my-pc 'sudo systemctl restart comfyui.service'                    # restart
+ssh my-pc 'journalctl -u comfyui.service -n 40 --no-pager'            # why it stopped
+curl -s http://my-pc.local:8188/system_stats | head -c 300            # does the Mac reach it
 ```
 
 ComfyUI needs about ten seconds or more after the service starts before port 8188 answers (it loads its custom nodes first).
@@ -66,9 +66,9 @@ ComfyUI needs about ten seconds or more after the service starts before port 818
 Everyday checks:
 
 ```
-ssh pc1080 'nvidia-smi --query-gpu=index,name,memory.used,memory.total,utilization.gpu --format=csv,noheader'
-ssh pc1080 'nvidia-smi --query-compute-apps=pid,name,used_memory --format=csv,noheader'
-ssh pc1080 'df -h ~ /mnt/nas/ai | tail -2'      # the PC's root disk filled up to 93%: watch it
+ssh my-pc 'nvidia-smi --query-gpu=index,name,memory.used,memory.total,utilization.gpu --format=csv,noheader'
+ssh my-pc 'nvidia-smi --query-compute-apps=pid,name,used_memory --format=csv,noheader'
+ssh my-pc 'df -h ~ /mnt/share | tail -2'      # the PC's root disk filled up to 93%: watch it
 ```
 
 ## Models added for this setup
@@ -80,7 +80,7 @@ ssh pc1080 'df -h ~ /mnt/nas/ai | tail -2'      # the PC's root disk filled up t
 | `minimax_h3_video_vae_fp16.safetensors` (5.2 GB) | Fizgig's video VAE for training | `vae/` |
 | `minimax_h3_image_training_adapter.safetensors` (0.6 GB) | Training adapter | `loras/MiniMax H3/Training/` |
 
-The three training files are also on the NAS in `/mnt/nas/ai/models/minimax-h3/training/`, to copy back if the PC's disk
+The three training files are also on the NAS in `/mnt/share/models/minimax-h3/training/`, to copy back if the PC's disk
 is rebuilt. Sizes and SHA-256 are in `resources/models.json` (`train_te`, `train_video_vae`, `train_adapter`) and
 `resources/cloud/cloud.json` (`esrgan_x2`). A download is only good when both match.
 
@@ -102,9 +102,9 @@ What IV Studio does when you press Start:
 Watching or stopping it from the Terminal:
 
 ```
-ssh pc1080 'tail -f ~/iv-studio-train/*/train.log'
-ssh pc1080 'nvidia-smi --query-compute-apps=pid,name,used_memory --format=csv,noheader'
-ssh pc1080 'pkill -TERM -f "Fizgig/venv/bin/python"'          # or use Stop training in the app
+ssh my-pc 'tail -f ~/iv-studio-train/*/train.log'
+ssh my-pc 'nvidia-smi --query-compute-apps=pid,name,used_memory --format=csv,noheader'
+ssh my-pc 'pkill -TERM -f "Fizgig/venv/bin/python"'          # or use Stop training in the app
 ```
 
 Before the first real run:
@@ -127,7 +127,7 @@ Before the first real run:
 | "Not running" in Settings, but `curl` answers | The Setup check is cached | Press Check again, or reopen the app |
 | Only "This PC" under Where it trains | The SSH host is empty | Set it in Settings → ComfyUI, then reopen the app |
 | "The trainer isn't on this PC" | "This PC" runs on the Mac | Pick **Another PC** |
-| Port 8188 refuses connections, PC answers ping | `comfyui.service` is stopped | Start ComfyUI in Settings, or `ssh pc1080 'sudo systemctl start comfyui.service'` |
+| Port 8188 refuses connections, PC answers ping | `comfyui.service` is stopped | Start ComfyUI in Settings, or `ssh my-pc 'sudo systemctl start comfyui.service'` |
 | `nvidia-smi`: "Unable to determine the device handle for GPU1", kernel `NVRM ... rpcSendMessage failed` | The card dropped off the bus | A reboot may not clear it: power the PC off, then on. ComfyUI is pinned to that card and won't start without it |
 | "This ComfyUI has no 2x upscaler" | `RealESRGAN_x2plus.pth` is missing | Put it in `upscale_models/` (above) |
 | Start over SSH says it "wants a password" | No passwordless sudo for that command | Add the sudoers line above, or change the command |
