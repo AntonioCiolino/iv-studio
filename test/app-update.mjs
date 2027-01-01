@@ -174,5 +174,11 @@ await ok('package only compiled app trees, even when local test profiles are und
   assert.deepEqual(build.files, ['out/main/**/*', 'out/preload/**/*', 'out/renderer/**/*', 'package.json'])
 })
 
+await ok('keep Python test caches out of the installer and portable zip', () => {
+  const { build } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const resources = build.extraResources.find((r) => r.from === 'resources')
+  assert.deepEqual(resources.filter, ['**/*', '!**/__pycache__/**', '!**/*.pyc', '!**/*.pyo'])
+})
+
 console.log(`\n${n - failed} of ${n} passed`)
 if (failed) process.exit(1)
